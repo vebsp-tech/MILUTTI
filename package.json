@@ -1,0 +1,17 @@
+{
+  "name": "svoy-codex",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Открытый аналог RUFP Desktop на Electron + OpenCode",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20",
+    "pnpm": ">=9"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @svoy/desktop dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm -r lint"
+  }
+}
