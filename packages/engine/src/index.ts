@@ -14,6 +14,11 @@ export interface EngineOptions {
   binaryPath?: string
   timeout?: number
   logLevel?: 'all' | 'trace' | 'debug' | 'info' | 'warn' | 'warning' | 'error' | 'fatal' | 'none'
+  provider?: {
+    name: string
+    apiKey: string
+  }
+  defaultModel?: string
 }
 
 export interface EngineHandle {
@@ -127,17 +132,35 @@ function spawnServer(options: {
   password: string
   logLevel?: string
   timeout: number
+  providerApiKey?: string
+  defaultModel?: string
 }): Promise<RunningServer> {
   const args = ['serve', `--hostname=127.0.0.1`, `--port=${options.port}`]
   if (options.logLevel) args.push(`--log-level=${options.logLevel}`)
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    OPENCODE_PASSWORD: options.password,
+  }
+  let configContent: Record<string, unknown> | undefined
+  if (options.providerApiKey) {
+    env.OPENAI_API_KEY = options.providerApiKey
+    configContent = {
+      provider: {
+        openai: { options: { apiKey: options.providerApiKey } },
+      },
+    }
+  }
+  if (options.defaultModel) {
+    configContent = { ...configContent, model: options.defaultModel }
+  }
+  if (configContent) {
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(configContent)
+  }
   const proc = spawn(options.binary, args, {
     cwd: process.cwd(),
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      OPENCODE_PASSWORD: options.password,
-    },
+    env,
   })
   return waitForServer(proc, { timeout: options.timeout, fallbackPort: options.port }).then(
     async (url) => {
@@ -165,6 +188,12 @@ function spawnServer(options: {
       throw new Error(`opencode server did not become ready (last status ${lastStatus})`)
     }
   )
+}
+
+function parseModelRef(model: string): { providerID: string; id: string } | undefined {
+  const idx = model.indexOf('/')
+  if (idx <= 0 || idx === model.length - 1) return undefined
+  return { providerID: model.slice(0, idx), id: model.slice(idx + 1) }
 }
 
 const BINARY_MARKERS = process.platform === 'win32'
@@ -263,6 +292,7 @@ export class OpencodeEngine implements EngineLike {
   private listeners = new Set<(event: SessionEvent) => void>()
   private messages = new Map<string, TrackedMessage>()
   private streamAbort: (() => void) | undefined
+  private defaultModelRef: { providerID: string; id: string } | undefined
 
   state(): EngineLifecycleState {
     return this.currentState
@@ -305,12 +335,17 @@ export class OpencodeEngine implements EngineLike {
         password,
         logLevel: options.logLevel,
         timeout: options.timeout ?? 30000,
+        providerApiKey: options.provider?.apiKey,
+        defaultModel: options.defaultModel,
       })
       this.client = createOpencodeClient({
         baseUrl: this.server.url,
         directory: options.cwd,
         headers: { Authorization: basicAuthHeader(password) },
       })
+      if (options.provider && options.defaultModel) {
+        await this.applyDefaultModel(options.defaultModel, options.timeout ?? 30000)
+      }
       this.currentState = 'running'
       void this.pumpEvents()
       return { url: this.server.url, port }
@@ -356,7 +391,35 @@ export class OpencodeEngine implements EngineLike {
       )
     }
     const info = res.data.data
+    if (this.defaultModelRef) {
+      await this.switchSessionModel(info.id, this.defaultModelRef)
+    }
     return toSessionInfo(info.id, info.title, info.time.created)
+  }
+
+  async switchSessionModel(
+    sessionId: string,
+    model: { providerID: string; id: string }
+  ): Promise<void> {
+    if (!this.password) throw new Error('engine not running')
+    const res = await fetch(`${this.server?.url ?? ''}/api/session/${sessionId}/model`, {
+      method: 'POST',
+      headers: {
+        Authorization: basicAuthHeader(this.password),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ model: { providerID: model.providerID, id: model.id } }),
+    })
+    if (!res.ok) {
+      let detail = ''
+      try {
+        detail = await res.text()
+      } catch {
+        /* ignore */
+      }
+      throw new Error(`switch model failed [${res.status}]: ${detail}`)
+    }
+    await res.body?.cancel()
   }
 
   async listSessions(): Promise<SessionInfo[]> {
@@ -433,6 +496,37 @@ export class OpencodeEngine implements EngineLike {
     }
   }
 
+  private async applyDefaultModel(model: string, timeoutMs: number): Promise<void> {
+    const ref = parseModelRef(model)
+    if (!ref) {
+      throw new Error(`invalid defaultModel "${model}" (expected "provider/model-id")`)
+    }
+    this.defaultModelRef = ref
+    const auth = basicAuthHeader(this.password ?? '')
+    const deadline = Date.now() + timeoutMs
+    let available = false
+    while (Date.now() < deadline) {
+      try {
+        const res = await fetch(`${this.server?.url ?? ''}/api/model`, {
+          headers: { Authorization: auth },
+          signal: AbortSignal.timeout(2000),
+        })
+        const json = (await res.json()) as { data?: Array<{ providerID?: string }> }
+        const list = Array.isArray(json) ? json : (json.data ?? [])
+        if (list.some((m) => m.providerID === ref.providerID)) {
+          available = true
+          break
+        }
+      } catch {
+        /* catalog not loaded yet */
+      }
+      await new Promise((r) => setTimeout(r, 400))
+    }
+    if (!available) {
+      throw new Error(`provider "${ref.providerID}" did not become available within ${timeoutMs}ms`)
+    }
+  }
+
   private prependPath(dir: string): void {
     const sep = process.platform === 'win32' ? ';' : ':'
     const parts = process.env.PATH ? process.env.PATH.split(sep) : []
@@ -478,7 +572,18 @@ export class OpencodeEngine implements EngineLike {
     const type = ev.type as string
     const data = (ev as { data?: Record<string, unknown> }).data ?? {}
     switch (type) {
-      case 'session.inbox.enqueued':
+      case 'session.inbox.enqueued': {
+        const sessionId = (data.sessionID as string) ?? ''
+        const messageID = (data.inboxID as string) ?? ''
+        const item = data.item as { payload?: { text?: string } } | undefined
+        if (!messageID) return
+        const tracked = this.ensureTracked(messageID, 'user')
+        const text = item?.payload?.text ?? ''
+        tracked.parts.set(messageID, text)
+        if (!tracked.order.includes(messageID)) tracked.order.push(messageID)
+        this.emitText(sessionId, messageID, tracked, Date.now())
+        return
+      }
       case 'session.next.prompted': {
         const sessionId = (data.sessionID as string) ?? ''
         const messageID = (data.messageID as string) ?? ''
@@ -488,15 +593,18 @@ export class OpencodeEngine implements EngineLike {
         const text = prompt?.text ?? (data.text as string) ?? ''
         tracked.parts.set(messageID, text)
         if (!tracked.order.includes(messageID)) tracked.order.push(messageID)
-        this.emitText(sessionId, messageID, tracked, (data.timestamp as number) ?? Date.now())
+        this.emitText(sessionId, messageID, tracked, Date.now())
         return
       }
+      case 'session.text.started':
+      case 'session.text.delta':
+      case 'session.text.ended':
       case 'session.next.text.started':
       case 'session.next.text.delta':
       case 'session.next.text.ended': {
         const sessionId = (data.sessionID as string) ?? ''
         const messageId = (data.assistantMessageID as string) ?? ''
-        const textId = (data.textID as string) ?? messageId
+        const textId = (data.ordinal !== undefined ? String(data.ordinal) : (data.textID as string) ?? messageId)
         if (!messageId) return
         const tracked = this.ensureTracked(messageId)
         if (!tracked.order.includes(textId)) tracked.order.push(textId)
@@ -508,16 +616,7 @@ export class OpencodeEngine implements EngineLike {
         this.emitText(sessionId, messageId, tracked, (data.timestamp as number) ?? Date.now())
         return
       }
-      case 'session.status': {
-        const status = data.status as { type?: string } | undefined
-        this.emit({
-          type: 'status',
-          sessionId: (data.sessionID as string) ?? '',
-          busy: status?.type === 'busy',
-        })
-        return
-      }
-      case 'session.idle': {
+      case 'session.execution.succeeded': {
         this.emit({
           type: 'status',
           sessionId: (data.sessionID as string) ?? '',
@@ -533,14 +632,9 @@ export class OpencodeEngine implements EngineLike {
         })
         return
       }
-      case 'session.next.step.failed': {
-        this.emit({
-          type: 'error',
-          sessionId: (data.sessionID as string) ?? '',
-          error: summarizeError(data.error),
-        })
-        return
-      }
+      case 'session.step.failed':
+      case 'session.execution.failed':
+      case 'session.next.step.failed':
       case 'session.error': {
         this.emit({
           type: 'error',

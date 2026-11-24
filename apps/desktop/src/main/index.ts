@@ -3,11 +3,26 @@ import { join } from 'path'
 import { IPC } from '@svoy/shared'
 import { OpencodeEngine } from '@svoy/engine'
 
+try {
+  process.loadEnvFile(join(process.cwd(), '.env'))
+} catch {
+  /* .env is optional */
+}
+
 const engine = new OpencodeEngine()
 
 function engineStatusPayload(): { state: string; port?: number } {
   const status = engine.status()
   return { state: status.state, port: status.port }
+}
+
+function engineOptions(): Parameters<OpencodeEngine['start']>[0] {
+  const opts: Parameters<OpencodeEngine['start']>[0] = { cwd: process.cwd() }
+  if (process.env.OPENAI_API_KEY) {
+    opts.provider = { name: 'openai', apiKey: process.env.OPENAI_API_KEY }
+    opts.defaultModel = process.env.OPENCODE_MODEL ?? 'openai/gpt-5.4-mini'
+  }
+  return opts
 }
 
 function createWindow(): void {
@@ -43,7 +58,7 @@ app.whenReady().then(() => {
   ipcMain.handle(IPC.EngineStart, async () => {
     if (engine.state() === 'running') return engineStatusPayload()
     try {
-      await engine.start({ cwd: process.cwd() })
+      await engine.start(engineOptions())
     } catch (err) {
       console.error('[engine] start failed:', err)
     }
