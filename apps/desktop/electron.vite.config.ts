@@ -3,12 +3,13 @@ import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
 
 const sharedAlias = {
-  '@svoy/shared': resolve(__dirname, '../../packages/shared/src/index.ts')
+  '@svoy/shared': resolve(__dirname, '../../packages/shared/src/index.ts'),
+  '@svoy/engine': resolve(__dirname, '../../packages/engine/src/index.ts')
 }
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@svoy/shared'] })],
+    plugins: [externalizeDepsPlugin({ exclude: ['@svoy/shared', '@svoy/engine'] })],
     resolve: { alias: sharedAlias },
     build: {
       rollupOptions: {

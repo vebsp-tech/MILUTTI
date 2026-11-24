@@ -1,8 +1,14 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'path'
 import { IPC } from '@svoy/shared'
+import { OpencodeEngine } from '@svoy/engine'
 
-let engineState = 'stopped'
+const engine = new OpencodeEngine()
+
+function engineStatusPayload(): { state: string; port?: number } {
+  const status = engine.status()
+  return { state: status.state, port: status.port }
+}
 
 function createWindow(): void {
   const win = new BrowserWindow({
@@ -11,7 +17,7 @@ function createWindow(): void {
     show: false,
     backgroundColor: '#1e1e1e',
     webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
+      preload: join(__dirname, '../preload/index.mjs'),
       sandbox: true,
       contextIsolation: true
     }
@@ -33,14 +39,37 @@ app.whenReady().then(() => {
     ts: Date.now()
   }))
 
-  ipcMain.handle(IPC.EngineStatus, () => ({ state: engineState }))
-  ipcMain.handle(IPC.EngineStart, () => {
-    engineState = 'running'
-    return { state: engineState }
+  ipcMain.handle(IPC.EngineStatus, () => engineStatusPayload())
+  ipcMain.handle(IPC.EngineStart, async () => {
+    if (engine.state() === 'running') return engineStatusPayload()
+    try {
+      await engine.start({ cwd: process.cwd() })
+    } catch (err) {
+      console.error('[engine] start failed:', err)
+    }
+    return engineStatusPayload()
   })
-  ipcMain.handle(IPC.EngineStop, () => {
-    engineState = 'stopped'
-    return { state: engineState }
+  ipcMain.handle(IPC.EngineStop, async () => {
+    try {
+      await engine.stop()
+    } catch (err) {
+      console.error('[engine] stop failed:', err)
+    }
+    return engineStatusPayload()
+  })
+
+  ipcMain.handle(IPC.SessionCreate, (_e, title: string) =>
+    engine.createSession(title)
+  )
+  ipcMain.handle(IPC.SessionList, () => engine.listSessions())
+  ipcMain.handle(IPC.SessionSend, (_e, sessionId: string, content: string) =>
+    engine.sendMessage(sessionId, content)
+  )
+
+  engine.onEvent((event) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send(IPC.SessionEvents, event)
+    }
   })
 
   createWindow()

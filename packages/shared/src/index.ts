@@ -48,7 +48,7 @@ export interface SessionMessage {
 }
 
 export type SessionEvent =
-  | { type: 'message'; sessionId: string; message: SessionMessage }
+  | { type: 'message'; sessionId: string; messageId: string; message: SessionMessage }
   | { type: 'status'; sessionId: string; busy: boolean }
   | { type: 'error'; sessionId: string; error: string }
 
