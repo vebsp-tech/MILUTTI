@@ -47,6 +47,26 @@ function App(): React.ReactElement {
   }, [engine?.state])
 
   useEffect(() => {
+    void (async () => {
+      const st = await api.engineStatus()
+      setEngine(st)
+      if (st.state !== 'running') {
+        const started = await api.engineStart()
+        setEngine(started)
+        setStatus(
+          started.state === 'running'
+            ? `Движок запущен (порт ${started.port ?? '?'})`
+            : `Состояние: ${started.state}`
+        )
+      } else {
+        setStatus(`Движок запущен (порт ${st.port ?? '?'})`)
+      }
+      void refreshSessions()
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
     const off = api.onSessionEvent((event: SessionEvent) => {
       if (event.type === 'message') {
         setChat((prev) => {
@@ -65,6 +85,16 @@ function App(): React.ReactElement {
         })
       } else if (event.type === 'status') {
         setBusy(event.busy)
+      } else if (event.type === 'error') {
+        setBusy(false)
+        setChat((prev) => [
+          ...prev,
+          {
+            key: `err-${Date.now()}`,
+            role: 'system',
+            content: `Ошибка: ${event.error}`
+          }
+        ])
       }
     })
     return off

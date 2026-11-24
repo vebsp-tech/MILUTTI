@@ -6,6 +6,7 @@ export const IPC = {
   SessionCreate: 'session:create',
   SessionList: 'session:list',
   SessionSend: 'session:send',
+  SessionInterrupt: 'session:interrupt',
   SessionEvents: 'session:events',
 } as const
 
@@ -60,6 +61,7 @@ export interface IpcApi {
   sessionCreate(title: string): Promise<SessionInfo>
   sessionList(): Promise<SessionInfo[]>
   sessionSend(sessionId: string, content: string): Promise<void>
+  sessionInterrupt(sessionId: string): Promise<void>
   onSessionEvent(listener: (event: SessionEvent) => void): () => void
 }
 

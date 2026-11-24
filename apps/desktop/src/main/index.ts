@@ -6,7 +6,11 @@ import { OpencodeEngine } from '@svoy/engine'
 try {
   process.loadEnvFile(join(process.cwd(), '.env'))
 } catch {
-  /* .env is optional */
+  try {
+    process.loadEnvFile(join(process.cwd(), '..', '..', '.env'))
+  } catch {
+    /* .env is optional */
+  }
 }
 
 const engine = new OpencodeEngine()
@@ -80,12 +84,24 @@ app.whenReady().then(() => {
   ipcMain.handle(IPC.SessionSend, (_e, sessionId: string, content: string) =>
     engine.sendMessage(sessionId, content)
   )
+  ipcMain.handle(IPC.SessionInterrupt, (_e, sessionId: string) =>
+    engine.interruptSession(sessionId)
+  )
 
   engine.onEvent((event) => {
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send(IPC.SessionEvents, event)
     }
   })
+
+  void engine.start(engineOptions()).then(
+    (handle) => {
+      console.log(`[engine] auto-started on port ${handle.port}`)
+    },
+    (err) => {
+      console.error('[engine] auto-start failed:', err)
+    }
+  )
 
   createWindow()
 
@@ -96,4 +112,15 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('before-quit', async (e) => {
+  if (engine.state() === 'running' || engine.state() === 'starting') {
+    e.preventDefault()
+    try {
+      await engine.stop()
+    } finally {
+      app.quit()
+    }
+  }
 })

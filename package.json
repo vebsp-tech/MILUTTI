@@ -8,6 +8,9 @@
     "node": ">=20",
     "pnpm": ">=9"
   },
+  "dependencies": {
+    "@opencode/cli": "^2.4.1"
+  },
   "scripts": {
     "dev": "pnpm --filter @svoy/desktop dev",
     "build": "pnpm -r build",

@@ -10,6 +10,8 @@ const api: IpcApi = {
   sessionList: () => ipcRenderer.invoke(IPC.SessionList),
   sessionSend: (sessionId, content) =>
     ipcRenderer.invoke(IPC.SessionSend, sessionId, content),
+  sessionInterrupt: (sessionId) =>
+    ipcRenderer.invoke(IPC.SessionInterrupt, sessionId),
   onSessionEvent: (listener: (event: SessionEvent) => void) => {
     const handler = (_e: unknown, event: SessionEvent): void => listener(event)
     ipcRenderer.on(IPC.SessionEvents, handler)
