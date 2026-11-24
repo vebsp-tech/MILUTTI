@@ -37,4 +37,9 @@ pnpm build      # сборка всех пакетов
 
 ## Статус
 
-Этап 0: скелет монорепо собран и проверен (typecheck, electron-vite build). Далее — форк OpenCode в `packages/engine` (см. ANALOG-PLAN.md, Этап 0).
+- Этап 0: скелет монорепо собран и проверен (typecheck, electron-vite build).
+- Этап 3: интеграция движка OpenCode (`@opencode/cli` как sidecar, serve + SDK, SSE-события, basic auth).
+- Этап 3.1: BYOK OpenAI — полный цикл LLM: конфиг провайдера с явным apiKey, модель по умолчанию `openai/gpt-5.4-mini`, выбор модели на сессии, remap событий на реальные имена.
+- Этап 4: desktop end-to-end — Electron main автозапускает движок (порт в логе), чат работает в рендерере, прерывание сессии, обработка ошибок и busy-состояния.
+
+Далее — по `ANALOG-PLAN.md` (серверное исполнение, каналы, личный кабинет).
