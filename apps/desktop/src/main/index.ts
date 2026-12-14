@@ -362,7 +362,7 @@ function buildMenu(): void {
                   type: 'info',
                   title: 'О программе',
                   message: 'MILUTTI',
-                  detail: `Открытый аналог RUFP Desktop на базе движка OpenCode.\nВерсия ${app.getVersion()}`,
+                  detail: `Версия ${app.getVersion()}`,
                   buttons: ['Закрыть']
                 })
               )

@@ -1,7 +1,7 @@
 @echo off
-rem Launch "Svoy Codex" app (dev mode)
+rem Launch MILUTTI app (dev mode)
 rem Double-click this file to open the app window.
-rem Closing the app window = full exit (the engine stops correctly).
+rem Closing the app window = full exit (the app stops correctly).
 
 setlocal
 cd /d "%~dp0"
@@ -14,7 +14,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo Starting "Svoy Codex"...
+echo Starting MILUTTI...
 pnpm --filter @svoy/desktop dev
 
 endlocal

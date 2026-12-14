@@ -37,6 +37,6 @@ desktop.ini
 coverage/
 .vite/
 
-# Reference binary (too large for git)
-rufp-desktop-win-x64.exe
+# Local binaries and private notes
 *.exe
+ANALOG-PLAN.md

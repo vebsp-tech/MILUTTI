@@ -1,8 +1,8 @@
 {
-  "name": "svoy-codex",
+  "name": "milutti",
   "version": "0.1.0",
   "private": true,
-  "description": "Открытый аналог RUFP Desktop на Electron + OpenCode",
+  "description": "MILUTTI — десктоп-приложение для Windows",
   "license": "MIT",
   "engines": {
     "node": ">=20",
