@@ -16,5 +16,8 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "lint": "pnpm -r lint"
+  },
+  "devDependencies": {
+    "sharp": "^0.35.6"
   }
 }

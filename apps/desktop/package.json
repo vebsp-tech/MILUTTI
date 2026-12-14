@@ -1,6 +1,6 @@
 {
   "name": "@svoy/desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",
@@ -8,22 +8,98 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.node.json"
+    "typecheck": "tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.node.json",
+    "dist:win": "electron-vite build && electron-builder --win --x64",
+    "dist:mac": "electron-vite build && electron-builder --mac --universal"
   },
-  "dependencies": {
-    "@svoy/engine": "workspace:*",
-    "@svoy/shared": "workspace:*"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@types/node": "^20.17.6",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "electron-updater": "^6.8.11",
     "electron-vite": "^2.3.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "typescript": "^5.6.3",
     "vite": "^5.4.11"
+  },
+  "build": {
+    "appId": "ru.milutti.desktop",
+    "productName": "MILUTTI",
+    "copyright": "Copyright © 2026 MILUTTI",
+    "publish": {
+      "provider": "github",
+      "owner": "vebsp-tech",
+      "repo": "MILUTTI"
+    },
+    "asar": true,
+    "directories": {
+      "output": "release/${version}",
+      "buildResources": "resources"
+    },
+    "files": [
+      "package.json",
+      "out/**"
+    ],
+    "extraResources": [
+      {
+        "from": "resources",
+        "to": "app-resources",
+        "filter": [
+          "icon-*"
+        ]
+      },
+      {
+        "from": "../../node_modules/@opencode/cli/bin",
+        "to": "bin",
+        "filter": [
+          "opencode*"
+        ]
+      }
+    ],
+    "asarUnpack": [
+      "out/resources/**"
+    ],
+    "win": {
+      "icon": "resources/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "MILUTTI-Setup-${version}.${ext}",
+      "shortcutName": "MILUTTI"
+    },
+    "mac": {
+      "icon": "resources/icon-512.png",
+      "category": "public.app-category.developer-tools",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "identity": null
+    },
+    "dmg": {
+      "artifactName": "MILUTTI-${version}-${arch}.${ext}"
+    },
+    "rpm": null,
+    "snap": null
   }
 }
