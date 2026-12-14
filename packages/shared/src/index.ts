@@ -387,4 +387,4 @@ export interface IpcApi {
   onUpdateEvent(listener: (status: UpdateStatus) => void): () => void
 }
 
-export const IPC_API_KEY = '__svoyIpcApi__'
+export const IPC_API_KEY = '__miluttiIpcApi__'

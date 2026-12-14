@@ -11,7 +11,7 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["node"],
     "paths": {
-      "@svoy/shared": ["../shared/src/index.ts"]
+      "@milutti/shared": ["../shared/src/index.ts"]
     }
   },
   "include": ["src", "../shared/src"]

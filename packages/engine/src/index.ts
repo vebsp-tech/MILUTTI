@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk/v2/client'
 import type { V2Event } from '@opencode-ai/sdk/v2/types'
-import type { ModelInfo, SessionEvent, SessionInfo, SessionMessage } from '@svoy/shared'
+import type { ModelInfo, SessionEvent, SessionInfo, SessionMessage } from '@milutti/shared'
 
 export interface EngineOptions {
   cwd: string

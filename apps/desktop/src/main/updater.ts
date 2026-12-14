@@ -1,6 +1,6 @@
 import { app, BrowserWindow } from 'electron'
 import { autoUpdater, type UpdateInfo } from 'electron-updater'
-import { IPC, type UpdateStatus } from '@svoy/shared'
+import { IPC, type UpdateStatus } from '@milutti/shared'
 
 let lastStatus: UpdateStatus = { state: 'idle' }
 

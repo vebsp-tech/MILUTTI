@@ -15,6 +15,6 @@ if errorlevel 1 (
 )
 
 echo Starting MILUTTI...
-pnpm --filter @svoy/desktop dev
+pnpm --filter @milutti/desktop dev
 
 endlocal

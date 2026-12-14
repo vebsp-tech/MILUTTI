@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, IPC_API_KEY, type IpcApi, type SessionEvent, type AppSettings, type UpdateStatus } from '@svoy/shared'
+import { IPC, IPC_API_KEY, type IpcApi, type SessionEvent, type AppSettings, type UpdateStatus } from '@milutti/shared'
 
 const api: IpcApi = {
   ping: (req) => ipcRenderer.invoke(IPC.Ping, req),

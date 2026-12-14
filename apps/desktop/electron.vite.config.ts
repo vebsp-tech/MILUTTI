@@ -6,8 +6,8 @@ import { cpSync, existsSync } from 'fs'
 import type { Plugin } from 'vite'
 
 const sharedAlias = {
-  '@svoy/shared': resolve(__dirname, '../../packages/shared/src/index.ts'),
-  '@svoy/engine': resolve(__dirname, '../../packages/engine/src/index.ts')
+  '@milutti/shared': resolve(__dirname, '../../packages/shared/src/index.ts'),
+  '@milutti/engine': resolve(__dirname, '../../packages/engine/src/index.ts')
 }
 
 const copyResources = (): Plugin => ({
@@ -22,7 +22,7 @@ const copyResources = (): Plugin => ({
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@svoy/shared', '@svoy/engine'] }), copyResources()],
+    plugins: [externalizeDepsPlugin({ exclude: ['@milutti/shared', '@milutti/engine'] }), copyResources()],
     resolve: { alias: sharedAlias },
     build: {
       rollupOptions: {
@@ -31,7 +31,7 @@ export default defineConfig({
     }
   },
   preload: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@svoy/shared'] })],
+    plugins: [externalizeDepsPlugin({ exclude: ['@milutti/shared'] })],
     resolve: { alias: sharedAlias },
     build: {
       rollupOptions: {

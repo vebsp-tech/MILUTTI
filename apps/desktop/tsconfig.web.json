@@ -11,7 +11,7 @@
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
     "paths": {
-      "@svoy/shared": ["../../packages/shared/src/index.ts"],
+      "@milutti/shared": ["../../packages/shared/src/index.ts"],
       "@renderer/*": ["./src/renderer/*"]
     }
   },

@@ -22,7 +22,7 @@ import {
   type SessionMessage,
   type SettingsSaveResult,
   type UpdateStatus
-} from '@svoy/shared'
+} from '@milutti/shared'
 import logoUrl from '../assets/logo.png'
 
 declare global {
@@ -147,8 +147,18 @@ const palettes: Record<ThemeMode, Palette> = {
   }
 }
 
-const THEME_KEY = 'svoy-theme'
-const ACCENT_KEY = 'svoy-accent-color'
+const THEME_KEY = 'milutti-theme'
+const ACCENT_KEY = 'milutti-accent-color'
+
+function migrateStorageKey(oldKey: string, newKey: string): void {
+  const old = localStorage.getItem(oldKey)
+  if (old !== null && localStorage.getItem(newKey) === null) {
+    localStorage.setItem(newKey, old)
+    localStorage.removeItem(oldKey)
+  }
+}
+migrateStorageKey('svoy-theme', THEME_KEY)
+migrateStorageKey('svoy-accent-color', ACCENT_KEY)
 
 function hexToRgba(hex: string, alpha: number): string {
   const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())

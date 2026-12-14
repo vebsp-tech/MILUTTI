@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu } from 'electron'
-import { mkdir, readFile, writeFile } from 'fs/promises'
+import { copyFile, mkdir, readdir, readFile, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { basename, join } from 'path'
 import {
@@ -15,8 +15,8 @@ import {
   type ProjectInfo,
   type ProviderId,
   type SettingsSaveResult
-} from '@svoy/shared'
-import { OpencodeEngine, parseModelRef } from '@svoy/engine'
+} from '@milutti/shared'
+import { OpencodeEngine, parseModelRef } from '@milutti/engine'
 import { checkForUpdates, downloadUpdate, initUpdater, installUpdate } from './updater'
 
 try {
@@ -33,7 +33,7 @@ const engine = new OpencodeEngine()
 
 type ThemeMode = 'light' | 'dark'
 
-let themeMode: ThemeMode = (process.env.SVOY_THEME as ThemeMode) === 'dark' ? 'dark' : 'light'
+let themeMode: ThemeMode = (process.env.MILUTTI_THEME as ThemeMode) === 'dark' ? 'dark' : 'light'
 
 function getTheme(): ThemeMode {
   return themeMode
@@ -78,6 +78,29 @@ async function saveProjects(list: ProjectInfo[]): Promise<void> {
 
 function settingsFile(): string {
   return join(app.getPath('userData'), 'settings.json')
+}
+
+const LEGACY_USER_DATA_DIR = join(app.getPath('appData'), '@svoy', 'desktop')
+
+async function migrateLegacyUserData(): Promise<void> {
+  const newDir = app.getPath('userData')
+  if (LEGACY_USER_DATA_DIR === newDir || !existsSync(LEGACY_USER_DATA_DIR)) return
+  try {
+    await mkdir(newDir, { recursive: true })
+    const entries = await readdir(LEGACY_USER_DATA_DIR)
+    for (const name of entries) {
+      const from = join(LEGACY_USER_DATA_DIR, name)
+      const to = join(newDir, name)
+      if (existsSync(to)) continue
+      try {
+        await copyFile(from, to)
+      } catch {
+        /* best effort per file */
+      }
+    }
+  } catch {
+    /* legacy dir unreadable — nothing to migrate */
+  }
 }
 
 let settingsCache: AppSettings | undefined
@@ -252,8 +275,8 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
   }
   if (s.proxyUrl) {
     opts.proxyUrl = s.proxyUrl
-  } else if (process.env.SVOY_PROXY_URL) {
-    opts.proxyUrl = process.env.SVOY_PROXY_URL
+  } else if (process.env.MILUTTI_PROXY_URL) {
+    opts.proxyUrl = process.env.MILUTTI_PROXY_URL
   }
   return opts
 }
@@ -416,6 +439,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(async () => {
+  await migrateLegacyUserData()
   buildMenu()
   initUpdater()
 
