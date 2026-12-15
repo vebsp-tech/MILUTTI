@@ -1993,10 +1993,10 @@ function App(): React.ReactElement {
           flexDirection: 'column'
         }}
       >
-        <div style={{ padding: '16px 16px 10px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
-          <img src={logoUrl} alt="MILUTTI" width={64} height={64} style={{ display: 'block' }} />
-          <span style={{ fontSize: 16, fontWeight: 700, letterSpacing: 1 }}>
-            MILUTTI<span style={{ fontSize: 9, verticalAlign: 'super' }}>®</span>
+        <div style={{ padding: '14px 16px 12px', display: 'flex', alignItems: 'center', gap: 12 }}>
+          <img src={logoUrl} alt="MILUTTI" width={48} height={48} style={{ display: 'block', flexShrink: 0 }} />
+          <span style={{ fontSize: 22, fontWeight: 700, letterSpacing: 1.5, lineHeight: 1 }}>
+            MILUTTI<span style={{ fontSize: 10, verticalAlign: 'super' }}>®</span>
           </span>
         </div>
 
