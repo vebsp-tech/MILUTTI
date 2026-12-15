@@ -1964,7 +1964,17 @@ function App(): React.ReactElement {
   const activeSession = sessions.find((s) => s.id === activeId) ?? null
   const activeModel = sessionModels[activeId ?? ''] ?? activeSession?.model ?? settings.model
   const headerProvider: ProviderId = providerSwitching ? settingsDraft.provider : settings.provider
-  const headerModels = dynamicModels.filter((m) => m.providerID === headerProvider)
+  const staticHeaderModels: ModelInfo[] = (PROVIDER_INFO[headerProvider]?.models ?? []).map((m) => ({
+    id: m,
+    label: modelShortLabel(m),
+    providerID: headerProvider
+  }))
+  const headerModels = [
+    ...staticHeaderModels,
+    ...dynamicModels.filter(
+      (m) => m.providerID === headerProvider && !staticHeaderModels.some((s) => s.id === m.id)
+    )
+  ]
   const headerModelOptions = headerModels
     .map((m) => m.id)
     .sort((a, b) => {
