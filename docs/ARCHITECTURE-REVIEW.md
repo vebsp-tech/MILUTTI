@@ -17,6 +17,7 @@
 | Индикатор «Думаю…» + мысли | ✅ | `SessionEvent` типа `reasoning` из `message.part.updated` (opencode), отображение в `TypingIndicator` с авто-скобкой и сбросом на новом шаге |
 | Этап 4. Supervisor движка | ✅ | `engine.onCrash()` при неожиданом `exit` дочернего процесса; в main — перезапуск с экспоненциальной задержкой (до 30 с), сброс попыток после успеха, запрет при выходе из приложения |
 | Этап 5. Персистентность | ✅ | `atomicWriteJson()` (tmp + `rename`), обёртка `{ schemaVersion, settings/projects }`, чтение legacy-формата через `readVersioned()`; тесты на чтение обёртки |
+| Этап 3. Delta-протокол | ✅ | События `message-start`/`message-delta`/`message-end`: движок шлёт только приращение, renderer дописывает в найденную запись; финальная санитизация markdown один раз на `message-end` |
 
 Проверки: `pnpm typecheck`, `pnpm test`, `pnpm --filter @milutti/desktop build` — проходят.
 

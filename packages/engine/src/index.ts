@@ -1165,20 +1165,25 @@ export class OpencodeEngine implements EngineLike {
     tracked.rendered = undefined
   }
 
-  /** Обновляет текст части. Дельта активной части — O(1) без пересборки. */
+  /** Обновляет текст части. Возвращает то, что реально добавилось. */
   private setPart(
     tracked: TrackedMessage,
     partId: string,
     text: string,
     isDelta: boolean
-  ): void {
+  ): string {
+    let appended: string
     if (partId === tracked.order[tracked.order.length - 1]) {
       tracked.tail = isDelta ? tracked.tail + text : text
+      appended = isDelta ? text : tracked.tail
     } else {
-      tracked.parts.set(partId, isDelta ? (tracked.parts.get(partId) ?? '') + text : text)
+      const next = isDelta ? (tracked.parts.get(partId) ?? '') + text : text
+      tracked.parts.set(partId, next)
+      appended = isDelta ? text : next
       tracked.prefixDirty = true
     }
     tracked.rendered = undefined
+    return appended
   }
 
   private render(tracked: TrackedMessage): string {
@@ -1257,12 +1262,35 @@ export class OpencodeEngine implements EngineLike {
         if (!messageId) return
         const tracked = this.ensureTracked(messageId)
         this.ensurePart(tracked, textId)
-        if (typeof data.text === 'string') {
-          this.setPart(tracked, textId, data.text, false)
-        } else if (typeof data.delta === 'string') {
-          this.setPart(tracked, textId, data.delta, true)
+        const ts = (data.timestamp as number) ?? Date.now()
+        if (type.endsWith('started') || typeof data.text === 'string') {
+          if (typeof data.text === 'string') this.setPart(tracked, textId, data.text, false)
+          this.emit({
+            type: 'message-start',
+            sessionId,
+            messageId,
+            role: tracked.role,
+            text: this.render(tracked),
+            ts,
+          })
+          return
         }
-        this.emitText(sessionId, messageId, tracked, (data.timestamp as number) ?? Date.now())
+        if (type.endsWith('ended')) {
+          this.emit({
+            type: 'message-end',
+            sessionId,
+            messageId,
+            text: this.render(tracked),
+            ts,
+          })
+          return
+        }
+        if (typeof data.delta === 'string') {
+          const appended = this.setPart(tracked, textId, data.delta, true)
+          if (appended) {
+            this.emit({ type: 'message-delta', sessionId, messageId, delta: appended })
+          }
+        }
         return
       }
       case 'session.renamed': {

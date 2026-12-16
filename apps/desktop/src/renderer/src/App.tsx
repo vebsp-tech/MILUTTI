@@ -1307,6 +1307,51 @@ function App(): React.ReactElement {
 
   useEffect(() => {
     const off = api.onSessionEvent((event: SessionEvent) => {
+      if (event.type === 'message-start') {
+        if (event.sessionId !== activeIdRef.current) return
+        setChat((prev) =>
+          prev.some((e) => e.key === event.messageId)
+            ? prev
+            : [
+                ...prev,
+                {
+                  key: event.messageId,
+                  role: event.role,
+                  content: event.text,
+                  ts: event.ts
+                }
+              ]
+        )
+        return
+      }
+      if (event.type === 'message-delta') {
+        if (event.sessionId !== activeIdRef.current) return
+        setChat((prev) => {
+          const idx = prev.findIndex((e) => e.key === event.messageId)
+          if (idx < 0) return prev
+          const next = [...prev]
+          next[idx] = { ...next[idx], content: next[idx].content + event.delta }
+          return next
+        })
+        return
+      }
+      if (event.type === 'message-end') {
+        if (event.sessionId !== activeIdRef.current) return
+        setChat((prev) => {
+          const idx = prev.findIndex((e) => e.key === event.messageId)
+          const next = [...prev]
+          const entry: ChatEntry = {
+            key: event.messageId,
+            role: idx >= 0 ? next[idx].role : 'assistant',
+            content: event.text,
+            ts: event.ts
+          }
+          if (idx < 0) next.push(entry)
+          else next[idx] = entry
+          return next
+        })
+        return
+      }
       if (event.type === 'message') {
         // Сообщения фоновых сессий не должны попадать в активный чат.
         if (event.sessionId !== activeIdRef.current) return

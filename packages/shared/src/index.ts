@@ -96,6 +96,10 @@ export interface ModelInfo {
 
 export type SessionEvent =
   | { type: 'message'; sessionId: string; messageId: string; message: SessionMessage }
+  /** Потоковый ответ: создание сообщения, приращение текста, завершение. */
+  | { type: 'message-start'; sessionId: string; messageId: string; role: SessionMessage['role']; text: string; ts: number }
+  | { type: 'message-delta'; sessionId: string; messageId: string; delta: string }
+  | { type: 'message-end'; sessionId: string; messageId: string; text: string; ts: number }
   | { type: 'status'; sessionId: string; busy: boolean }
   | { type: 'title'; sessionId: string; title: string }
   | { type: 'model'; sessionId: string; model: string }
