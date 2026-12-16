@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   IPC_API_KEY,
   DEFAULT_SETTINGS,
@@ -23,6 +23,25 @@ import {
   type SettingsSaveResult,
   type UpdateStatus
 } from '@milutti/shared'
+import { chooseAutoModel } from './lib/modelSelection'
+import {
+  AnsweredIcon,
+  BusyIcon,
+  IconArrowUp,
+  IconBack,
+  IconChat,
+  IconFolder,
+  IconGlobe,
+  IconMic,
+  IconMoon,
+  IconPencil,
+  IconPencilSmall,
+  IconPlus,
+  IconSettings,
+  IconStop,
+  IconSun
+} from './components/Icons'
+import { RichText } from './components/RichText'
 import logoUrl from '../assets/logo.png'
 
 declare global {
@@ -45,6 +64,21 @@ function modelShortLabel(model: string | undefined): string {
 
 function isFreeModel(model: string): boolean {
   return model.endsWith(':free')
+}
+
+function formatRelativeTime(iso: string | undefined, now: number): string {
+  if (!iso) return ''
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return ''
+  const diff = Math.max(0, now - ts)
+  const min = Math.floor(diff / 60000)
+  if (min < 1) return 'только что'
+  if (min < 60) return `${min} мин`
+  const hours = Math.floor(min / 60)
+  if (hours < 24) return `${hours} ч`
+  const days = Math.floor(hours / 24)
+  if (days < 7) return `${days} дн`
+  return new Date(ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })
 }
 
 function freeOptionStyle(c: Palette): React.CSSProperties {
@@ -76,6 +110,15 @@ interface ChatEntry {
   content: string
   ts: number
   attachments?: SessionAttachment[]
+  /** Сообщение лежит в очереди и ещё не отправлено в движок. */
+  queued?: boolean
+}
+
+interface PendingItem {
+  sessionId: string
+  content: string
+  files: SessionAttachment[]
+  localKey: string
 }
 
 function appendSystemNotice(
@@ -149,6 +192,12 @@ const palettes: Record<ThemeMode, Palette> = {
 
 const THEME_KEY = 'milutti-theme'
 const ACCENT_KEY = 'milutti-accent-color'
+const SIDEBAR_WIDTH_KEY = 'milutti-sidebar-width'
+const SIDEBAR_MIN = 220
+const SIDEBAR_MAX = 560
+const BROWSER_WIDTH_KEY = 'milutti-browser-width'
+const BROWSER_MIN = 320
+const BROWSER_MAX = 900
 
 function migrateStorageKey(oldKey: string, newKey: string): void {
   const old = localStorage.getItem(oldKey)
@@ -165,23 +214,6 @@ function hexToRgba(hex: string, alpha: number): string {
   if (!m) return hex
   const n = parseInt(m[1], 16)
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
-}
-
-function IconPencil(): React.ReactElement {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 20h9" />
-      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-    </svg>
-  )
-}
-
-function IconPlus(): React.ReactElement {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-      <path d="M12 5v14M5 12h14" />
-    </svg>
-  )
 }
 
 function ToolCallChip({ tool, raw, c }: { tool: string; raw: string; c: Palette }): React.ReactElement {
@@ -228,122 +260,6 @@ function ToolCallChip({ tool, raw, c }: { tool: string; raw: string; c: Palette 
         </pre>
       )}
     </div>
-  )
-}
-
-function IconChat(): React.ReactElement {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" />
-    </svg>
-  )
-}
-
-function BusyIcon({ c }: { c: Palette }): React.ReactElement {
-  const ring = 'radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px))'
-  return (
-    <span
-      style={{
-        width: 13,
-        height: 13,
-        borderRadius: '50%',
-        background: `conic-gradient(from 0deg, transparent 0%, ${c.accent} 100%)`,
-        WebkitMask: ring,
-        mask: ring,
-        display: 'block',
-        animation: 'svoySpin 0.8s linear infinite'
-      }}
-    />
-  )
-}
-
-function AnsweredIcon({ c }: { c: Palette }): React.ReactElement {
-  const ok = c.bg === '#ffffff' ? '#2e7d32' : '#81c784'
-  return (
-    <span
-      title="Есть ответ"
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: 14,
-        height: 14,
-        borderRadius: '50%',
-        background: ok,
-        animation: 'svoyPulse 1.8s ease-in-out infinite'
-      }}
-    >
-      <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M20 6 9 17l-5-5" />
-      </svg>
-    </span>
-  )
-}
-
-function IconPencilSmall(): React.ReactElement {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 20h9" />
-      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-    </svg>
-  )
-}
-
-function IconFolder(): React.ReactElement {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4 5h5l2 2h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z" />
-    </svg>
-  )
-}
-
-function IconArrowUp(): React.ReactElement {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 19V5M5 12l7-7 7 7" />
-    </svg>
-  )
-}
-
-function IconStop(): React.ReactElement {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-      <rect x="6" y="6" width="12" height="12" rx="2" />
-    </svg>
-  )
-}
-
-function IconMoon(): React.ReactElement {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
-    </svg>
-  )
-}
-
-function IconSun(): React.ReactElement {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-    </svg>
-  )
-}
-
-function IconSettings(): React.ReactElement {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
-    </svg>
-  )
-}
-
-function IconBack(): React.ReactElement {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M19 12H5M12 19l-7-7 7-7" />
-    </svg>
   )
 }
 
@@ -1011,7 +927,6 @@ function App(): React.ReactElement {
   const [draft, setDraft] = useState('')
   const [attachments, setAttachments] = useState<SessionAttachment[]>([])
   const [chat, setChat] = useState<ChatEntry[]>([])
-  const [busy, setBusy] = useState(false)
   const [sessionBusy, setSessionBusy] = useState<Record<string, boolean>>({})
   const [sessionAnswered, setSessionAnswered] = useState<Record<string, boolean>>({})
   const [sessionProject, setSessionProject] = useState<Record<string, string>>({})
@@ -1026,7 +941,15 @@ function App(): React.ReactElement {
   const [renaming, setRenaming] = useState<
     { kind: 'chat' | 'project'; id: string; value: string } | null
   >(null)
-  const [view, setView] = useState<'chat' | 'settings'>('chat')
+  const [view, setView] = useState<'chat' | 'settings' | 'browser'>('chat')
+  const [browserUrl, setBrowserUrl] = useState('')
+  const [browserTitle, setBrowserTitle] = useState('Браузер')
+  const [browserLoading, setBrowserLoading] = useState(false)
+  const [browserCanBack, setBrowserCanBack] = useState(false)
+  const [browserCanForward, setBrowserCanForward] = useState(false)
+  const [addressDraft, setAddressDraft] = useState('')
+  const browserHostRef = useRef<HTMLDivElement | null>(null)
+  const addressFocusedRef = useRef(false)
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>(DEFAULT_SETTINGS)
   const [settingsLoaded, setSettingsLoaded] = useState(false)
@@ -1036,22 +959,42 @@ function App(): React.ReactElement {
   const [dynamicModels, setDynamicModels] = useState<ModelInfo[]>([])
   const [providerSwitching, setProviderSwitching] = useState(false)
   const [billing, setBilling] = useState<BillingMode>(DEFAULT_SETTINGS.billing)
-  const [pendingQueue, setPendingQueue] = useState<
-    Array<{ sessionId: string; content: string; files: SessionAttachment[] }>
-  >([])
+  const [pendingQueue, setPendingQueue] = useState<PendingItem[]>([])
   const [automation, setAutomation] = useState<AutomationMode>(DEFAULT_SETTINGS.automation)
   const [toggleSwitching, setToggleSwitching] = useState(false)
   const [update, setUpdate] = useState<UpdateStatus>({ state: 'idle' })
   const [updateDismissed, setUpdateDismissed] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+  const [micState, setMicState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const stored = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
+    return Number.isFinite(stored) && stored >= SIDEBAR_MIN && stored <= SIDEBAR_MAX
+      ? stored
+      : 296
+  })
+  const [browserWidth, setBrowserWidth] = useState(() => {
+    const stored = Number(localStorage.getItem(BROWSER_WIDTH_KEY))
+    return Number.isFinite(stored) && stored >= BROWSER_MIN && stored <= BROWSER_MAX
+      ? stored
+      : 480
+  })
+  const [showJumpButton, setShowJumpButton] = useState(false)
   const chatEndRef = useRef<HTMLDivElement | null>(null)
+  const chatScrollRef = useRef<HTMLDivElement | null>(null)
+  const autoScrollRef = useRef(true)
+  const activeIdRef = useRef<string | null>(null)
+  activeIdRef.current = activeId
   const draftRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const pendingRef = useRef<
-    Array<{ sessionId: string; content: string; files: SessionAttachment[] }>
-  >([])
+  const pendingRef = useRef<PendingItem[]>([])
   const sendingRef = useRef(false)
-  const busyRef = useRef(false)
-  const drainRef = useRef<() => void>(() => {})
+  /** Занятость по сессиям: ответ в одном чате не блокирует остальные. */
+  const busyBySessionRef = useRef<Record<string, boolean>>({})
+  const drainRef = useRef<(sessionId?: string) => void>(() => {})
+  const idleWaitersRef = useRef<Map<string, () => void>>(new Map())
+  const micRecorderRef = useRef<MediaRecorder | null>(null)
+  const micChunksRef = useRef<Blob[]>([])
+  const micStreamRef = useRef<MediaStream | null>(null)
 
   const c = useMemo(() => ({ ...palettes[theme], accent: accentColor }), [theme, accentColor])
 
@@ -1085,11 +1028,65 @@ function App(): React.ReactElement {
   }, [accentColor])
 
   useEffect(() => {
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth))
+  }, [sidebarWidth])
+
+  useEffect(() => {
+    localStorage.setItem(BROWSER_WIDTH_KEY, String(browserWidth))
+  }, [browserWidth])
+
+  const startSidebarResize = (e: React.PointerEvent<HTMLDivElement>): void => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startWidth = sidebarWidth
+    const onMove = (ev: PointerEvent): void => {
+      const next = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startWidth + ev.clientX - startX))
+      setSidebarWidth(next)
+    }
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  // Левый край правой панели: тянем влево — панель шире.
+  const startBrowserResize = (e: React.PointerEvent<HTMLDivElement>): void => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startWidth = browserWidth
+    const onMove = (ev: PointerEvent): void => {
+      const next = Math.min(BROWSER_MAX, Math.max(BROWSER_MIN, startWidth + startX - ev.clientX))
+      setBrowserWidth(next)
+    }
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  useEffect(() => {
     const target = view === 'settings' ? settingsDraft.accentColor : settings.accentColor
     if (/^#[0-9a-fA-F]{6}$/.test(target)) {
       setAccentColor(target.toLowerCase())
     }
   }, [view, settingsDraft.accentColor, settings.accentColor])
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30000)
+    return () => clearInterval(t)
+  }, [])
 
   useEffect(() => {
     if (engine && engine.state !== 'running' && engine.state !== 'stopped') {
@@ -1142,6 +1139,8 @@ function App(): React.ReactElement {
         prev[id] === false ? prev : { ...prev, [id]: false }
       )
       setChat([])
+      autoScrollRef.current = true
+      setShowJumpButton(false)
       try {
         const history = await api.sessionMessages(id, activeProject?.path)
         setChat(
@@ -1276,24 +1275,30 @@ function App(): React.ReactElement {
   useEffect(() => {
     const off = api.onSessionEvent((event: SessionEvent) => {
       if (event.type === 'message') {
-      setChat((prev) => {
-        const entry: ChatEntry = {
-          key: event.messageId,
-          role: event.message.role,
-          content: event.message.content,
-          ts: event.message.ts
-        }
-        const last = prev[prev.length - 1]
-        if (
-          event.message.role === 'user' &&
-          last &&
-          last.key.startsWith('local-') &&
-          last.content === event.message.content
-        ) {
-          const next = [...prev]
-          next[next.length - 1] = { ...entry, attachments: last.attachments, ts: last.ts }
-          return next
-        }
+        // Сообщения фоновых сессий не должны попадать в активный чат.
+        if (event.sessionId !== activeIdRef.current) return
+        setChat((prev) => {
+          const entry: ChatEntry = {
+            key: event.messageId,
+            role: event.message.role,
+            content: event.message.content,
+            ts: event.message.ts
+          }
+          const localIdx = prev.findIndex(
+            (e) =>
+              e.key.startsWith('local-') &&
+              e.role === 'user' &&
+              e.content === event.message.content
+          )
+          if (localIdx >= 0) {
+            const next = [...prev]
+            next[localIdx] = {
+              ...entry,
+              attachments: prev[localIdx].attachments,
+              ts: prev[localIdx].ts
+            }
+            return next
+          }
           const idx = prev.findIndex((e) => e.key === event.messageId)
           if (idx >= 0) {
             const next = [...prev]
@@ -1302,10 +1307,19 @@ function App(): React.ReactElement {
           }
           return [...prev, entry]
         })
-      } else if (event.type === 'status') {
-        setBusy(event.busy)
+        return
+      }
+      if (event.type === 'status') {
         const sid = event.sessionId
         if (!sid) return
+        setSessions((prev) => {
+          const idx = prev.findIndex((s) => s.id === sid)
+          if (idx < 0) return prev
+          const stamp = new Date().toISOString()
+          const next = [...prev]
+          next[idx] = { ...next[idx], updatedAt: stamp }
+          return next
+        })
         setSessionBusy((prev) => {
           if (!event.busy && !(sid in prev)) return prev
           const next = { ...prev }
@@ -1317,14 +1331,20 @@ function App(): React.ReactElement {
           setSessionAnswered((prev) =>
             prev[sid] === false ? prev : { ...prev, [sid]: false }
           )
+          busyBySessionRef.current[sid] = true
         } else {
           setSessionAnswered((prev) =>
             prev[sid] === true ? prev : { ...prev, [sid]: true }
           )
-          busyRef.current = false
-          drainRef.current()
+          delete busyBySessionRef.current[sid]
+          const waiter = idleWaitersRef.current.get(sid)
+          idleWaitersRef.current.delete(sid)
+          waiter?.()
+          drainRef.current(sid)
         }
-      } else if (event.type === 'title') {
+        return
+      }
+      if (event.type === 'title') {
         setSessions((prev) => {
           const idx = prev.findIndex((s) => s.id === event.sessionId)
           if (idx < 0) return prev
@@ -1351,9 +1371,12 @@ function App(): React.ReactElement {
           `Провайдер недоступен — переключаюсь на ${modelShortLabel(event.to)} (${event.to}).`
         )
       } else if (event.type === 'fallback-exhausted') {
-        setBusy(false)
-        busyRef.current = false
-        drainRef.current()
+        const failedSid = event.sessionId
+        delete busyBySessionRef.current[failedSid]
+        const failedWaiter = idleWaitersRef.current.get(failedSid)
+        idleWaitersRef.current.delete(failedSid)
+        failedWaiter?.()
+        drainRef.current(failedSid)
         setSessionBusy((prev) => {
           if (!(event.sessionId in prev)) return prev
           const next = { ...prev }
@@ -1365,9 +1388,12 @@ function App(): React.ReactElement {
         )
         appendSystemNotice(setChat, 'fbex', event.error)
       } else if (event.type === 'error') {
-        setBusy(false)
-        busyRef.current = false
-        drainRef.current()
+        const failedSid = event.sessionId
+        delete busyBySessionRef.current[failedSid]
+        const errorWaiter = idleWaitersRef.current.get(failedSid)
+        idleWaitersRef.current.delete(failedSid)
+        errorWaiter?.()
+        drainRef.current(failedSid)
         setSessionBusy((prev) => {
           if (!(event.sessionId in prev)) return prev
           const next = { ...prev }
@@ -1384,8 +1410,83 @@ function App(): React.ReactElement {
   }, [])
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const el = chatScrollRef.current
+    if (!el || !autoScrollRef.current) return
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }, [chat])
+
+  const scrollToBottom = (): void => {
+    const el = chatScrollRef.current
+    if (!el) return
+    autoScrollRef.current = true
+    setShowJumpButton(false)
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }
+
+  const handleChatScroll = (): void => {
+    const el = chatScrollRef.current
+    if (!el) return
+    // Не дёргаем ленту, если пользователь ушёл от низа читать текст.
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    autoScrollRef.current = atBottom
+    if (atBottom === showJumpButton) setShowJumpButton(!atBottom)
+  }
+
+  const pushBrowserBounds = useCallback((): void => {
+    const el = browserHostRef.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    void api.browserBounds({ x: r.left, y: r.top, width: r.width, height: r.height })
+  }, [])
+
+  const navigateBrowser = useCallback((raw: string): void => {
+    const value = raw.trim()
+    if (!value) return
+    setAddressDraft(value)
+    void api.browserNavigate(value)
+  }, [])
+
+  const openInBrowser = (url: string): void => {
+    setAddressDraft(url)
+    setBrowserTitle('Браузер')
+    setView('browser')
+    void api.browserNavigate(url)
+  }
+
+  useEffect(
+    () =>
+      api.onBrowserEvent((event) => {
+        if (event.type !== 'state') return
+        const s = event.state
+        setBrowserUrl(s.url)
+        setBrowserTitle(s.title || 'Браузер')
+        setBrowserLoading(s.loading)
+        setBrowserCanBack(s.canBack)
+        setBrowserCanForward(s.canForward)
+        if (!addressFocusedRef.current) {
+          setAddressDraft(s.url === 'about:blank' ? '' : s.url)
+        }
+      }),
+    []
+  )
+
+  useEffect(() => {
+    if (view !== 'browser') {
+      void api.browserHide()
+      return
+    }
+    const el = browserHostRef.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    void api.browserShow({ x: r.left, y: r.top, width: r.width, height: r.height })
+    const ro = new ResizeObserver(() => pushBrowserBounds())
+    ro.observe(el)
+    window.addEventListener('resize', pushBrowserBounds)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', pushBrowserBounds)
+    }
+  }, [view, pushBrowserBounds])
 
   useEffect(() => {
     if (view !== 'settings' || settingsLoaded) return
@@ -1648,6 +1749,11 @@ function App(): React.ReactElement {
   const createSession = async (): Promise<void> => {
     const info = await api.sessionCreate(`Новый чат ${new Date().toLocaleTimeString()}`, activeProject?.path)
     await refreshSessions()
+    // Список сессий фильтруется по каталогу — страховка, что новый чат
+    // всё равно появится в сайдбаре даже при гонке с обновлением списка.
+    setSessions((prev) =>
+      prev.some((s) => s.id === info.id) ? prev : [info, ...prev]
+    )
     if (activeProject) {
       setSessionProject((prev) =>
         prev[info.id] !== activeProject.id ? { ...prev, [info.id]: activeProject.id } : prev
@@ -1655,6 +1761,8 @@ function App(): React.ReactElement {
     }
     setActiveId(info.id)
     setChat([])
+    autoScrollRef.current = true
+    setShowJumpButton(false)
   }
 
   const addProject = async (): Promise<void> => {
@@ -1786,67 +1894,93 @@ function App(): React.ReactElement {
     }
   }
 
-  const send = async (): Promise<void> => {
-    if (!activeId) return
-    const content = draft
-    const files = attachments
-    if (!content.trim() && files.length === 0) return
-    if (busyRef.current) {
-      const item = { sessionId: activeId, content, files }
-      pendingRef.current = [...pendingRef.current, item]
-      setPendingQueue(pendingRef.current)
-      setDraft('')
-      setAttachments([])
-      if (draftRef.current) {
-        draftRef.current.style.height = 'auto'
-      }
-      appendSystemNotice(
-        setChat,
-        'queued',
-        'Сообщение добавлено в очередь — отправится после ответа на текущее.'
-      )
-      return
-    }
-    setDraft('')
-    setAttachments([])
-    if (draftRef.current) {
-      draftRef.current.style.height = 'auto'
-    }
-    setBusy(true)
-    busyRef.current = true
+  const makeLocalKey = (): string =>
+    `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+
+  const appendLocalMessage = (
+    content: string,
+    files: SessionAttachment[],
+    key: string,
+    queued: boolean
+  ): void => {
     setChat((prev) => [
       ...prev,
       {
-        key: `local-${Date.now()}`,
+        key,
         role: 'user',
         content,
         ts: Date.now(),
-        attachments: files.length > 0 ? files : undefined
+        attachments: files.length > 0 ? files : undefined,
+        queued
       }
     ])
+    autoScrollRef.current = true
+    setShowJumpButton(false)
+  }
+
+  const clearDraft = (): void => {
+    setDraft('')
+    setAttachments([])
+    if (draftRef.current) draftRef.current.style.height = 'auto'
+  }
+
+  const sendMessage = async (
+    sessionId: string,
+    content: string,
+    files: SessionAttachment[],
+    localKey: string
+  ): Promise<void> => {
+    // Помеченное как «в очереди» сообщение уже показано — просто снимаем метку.
+    setChat((prev) => prev.map((e) => (e.key === localKey ? { ...e, queued: false } : e)))
+    busyBySessionRef.current[sessionId] = true
+    setSessionBusy((prev) => ({ ...prev, [sessionId]: true }))
     try {
       if (automation === 'auto') {
-        await applyAutoModel(activeId, content, files.length)
+        await applyAutoModel(sessionId, content, files.length)
       }
-      await api.sessionSend(activeId, content, files)
+      await api.sessionSend(sessionId, content, files)
     } catch (err) {
       appendSystemNotice(
         setChat,
         'err',
         `Ошибка отправки: ${err instanceof Error ? err.message : String(err)}`
       )
+      delete busyBySessionRef.current[sessionId]
       setSessionBusy((prev) => {
-        if (!(activeId in prev)) return prev
         const next = { ...prev }
-        delete next[activeId]
+        delete next[sessionId]
         return next
       })
       setSessionAnswered((prev) =>
-        prev[activeId] === true ? prev : { ...prev, [activeId]: true }
+        prev[sessionId] === true ? prev : { ...prev, [sessionId]: true }
       )
-    } finally {
-      setBusy(false)
+      const waiter = idleWaitersRef.current.get(sessionId)
+      idleWaitersRef.current.delete(sessionId)
+      waiter?.()
+      drainRef.current(sessionId)
     }
+  }
+
+  const send = async (): Promise<void> => {
+    if (!activeId) return
+    const content = draft
+    const files = attachments
+    if (!content.trim() && files.length === 0) return
+    const key = makeLocalKey()
+    if (busyBySessionRef.current[activeId]) {
+      // #6: сообщение остаётся видимым в ленте с пометкой «в очереди».
+      pendingRef.current = [
+        ...pendingRef.current,
+        { sessionId: activeId, content, files, localKey: key }
+      ]
+      setPendingQueue(pendingRef.current)
+      appendLocalMessage(content, files, key, true)
+      clearDraft()
+      return
+    }
+    clearDraft()
+    appendLocalMessage(content, files, key, false)
+    await sendMessage(activeId, content, files, key)
   }
 
   const applyAutoModel = async (
@@ -1855,17 +1989,7 @@ function App(): React.ReactElement {
     fileCount: number
   ): Promise<void> => {
     const { complex } = assessComplexity(content, fileCount)
-    const cheapPaid = PROVIDER_INFO.proxyapi.chainModel ?? PROVIDER_INFO.proxyapi.models[0]
-    const strongPaid = settings.model
-    const strongFree = (settings.apiKeys['github-copilot'] ?? '').trim()
-      ? (PROVIDER_INFO['github-copilot'].chainModel ?? undefined)
-      : undefined
-    const cheapFree = FALLBACK_CHAIN.filter((id) => (settings.apiKeys[id] ?? '').trim())
-      .map((id) => PROVIDER_INFO[id].chainModel)
-      .filter((m): m is string => Boolean(m))[0]
-    const target = billing === 'paid'
-      ? (complex ? strongPaid : cheapPaid)
-      : (complex ? strongFree : cheapFree)
+    const target = chooseAutoModel(settings, billing, complex)
     if (!target) return
     const current = sessionModels[sessionId] ?? settings.model
     if (current === target) return
@@ -1877,56 +2001,62 @@ function App(): React.ReactElement {
     }
   }
 
-  const drainQueue = async (): Promise<void> => {
+  const drainQueue = async (sessionId?: string): Promise<void> => {
     if (sendingRef.current) return
+    const idx = sessionId
+      ? pendingRef.current.findIndex((p) => p.sessionId === sessionId)
+      : pendingRef.current.findIndex((p) => !busyBySessionRef.current[p.sessionId])
+    if (idx < 0) return
+    const next = pendingRef.current[idx]
     sendingRef.current = true
+    pendingRef.current = pendingRef.current.filter((_, i) => i !== idx)
+    setPendingQueue(pendingRef.current)
     try {
-      while (pendingRef.current.length > 0) {
-        const next = pendingRef.current[0]
-        pendingRef.current = pendingRef.current.slice(1)
-        setPendingQueue(pendingRef.current)
-        setChat((prev) => [
-          ...prev,
-          {
-            key: `local-${Date.now()}`,
-            role: 'user',
-            content: next.content,
-            ts: Date.now(),
-            attachments: next.files.length > 0 ? next.files : undefined
-          }
-        ])
-        setBusy(true)
-        busyRef.current = true
-        try {
-          if (automation === 'auto') {
-            await applyAutoModel(next.sessionId, next.content, next.files.length)
-          }
-          await api.sessionSend(next.sessionId, next.content, next.files)
-        } catch (err) {
-          appendSystemNotice(
-            setChat,
-            'err',
-            `Ошибка отправки: ${err instanceof Error ? err.message : String(err)}`
-          )
-          setSessionBusy((prev) => {
-            if (!(next.sessionId in prev)) return prev
-            const nb = { ...prev }
-            delete nb[next.sessionId]
-            return nb
-          })
-          setSessionAnswered((prev) =>
-            prev[next.sessionId] === true ? prev : { ...prev, [next.sessionId]: true }
-          )
-        } finally {
-          setBusy(false)
-          busyRef.current = false
-        }
-      }
+      await sendMessage(next.sessionId, next.content, next.files, next.localKey)
     } finally {
       sendingRef.current = false
+      // Очередь другой сессии, которая уже свободна, может идти параллельно.
+      const nextIdle = pendingRef.current.find((p) => !busyBySessionRef.current[p.sessionId])
+      if (nextIdle) queueMicrotask(() => drainRef.current(nextIdle.sessionId))
     }
   }
   drainRef.current = drainQueue
+
+  const waitForIdle = (sessionId: string, timeoutMs = 8000): Promise<void> => {
+    if (!busyBySessionRef.current[sessionId]) return Promise.resolve()
+    return new Promise((resolve) => {
+      let done = false
+      const finish = (): void => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        idleWaitersRef.current.delete(sessionId)
+        resolve()
+      }
+      const timer = setTimeout(finish, timeoutMs)
+      idleWaitersRef.current.set(sessionId, finish)
+    })
+  }
+
+  // Дополнение к текущему вопросу: прерываем генерацию и сразу отправляем
+  // новый текст — модель видит и первый вопрос, и уточнение в истории.
+  const interruptAndSend = async (): Promise<void> => {
+    if (!activeId) return
+    const content = draft
+    const files = attachments
+    if (!content.trim() && files.length === 0) return
+    const sid = activeId
+    const key = makeLocalKey()
+    clearDraft()
+    appendLocalMessage(content, files, key, false)
+    try {
+      await api.sessionInterrupt(sid)
+    } catch {
+      /* сессия уже завершилась */
+    }
+    await waitForIdle(sid)
+    await sendMessage(sid, content, files, key)
+  }
 
   const interrupt = async (): Promise<void> => {
     if (!activeId) return
@@ -1934,6 +2064,81 @@ function App(): React.ReactElement {
       await api.sessionInterrupt(activeId)
     } catch {
       /* session may be finished already */
+    }
+  }
+
+  const stopMic = (): void => {
+    micRecorderRef.current = null
+    micChunksRef.current = []
+    micStreamRef.current?.getTracks().forEach((t) => t.stop())
+    micStreamRef.current = null
+  }
+
+  const transcribeAndInsert = async (blob: Blob): Promise<void> => {
+    setMicState('transcribing')
+    try {
+      const buf = await blob.arrayBuffer()
+      const res = await api.speechTranscribe({ data: buf, mime: blob.type || 'audio/webm' })
+      const text = res.text
+      if (!text) {
+        appendSystemNotice(setChat, 'mic', 'Речь не распознана — попробуйте ещё раз.')
+        return
+      }
+      setDraft((prev) => (prev ? `${prev} ${text}` : text))
+      draftRef.current?.focus()
+    } catch (err) {
+      appendSystemNotice(
+        setChat,
+        'mic',
+        `Голосовой ввод: ${err instanceof Error ? err.message : String(err)}`
+      )
+    } finally {
+      setMicState('idle')
+    }
+  }
+
+  const toggleMic = async (): Promise<void> => {
+    if (micState === 'recording') {
+      const rec = micRecorderRef.current
+      if (rec && rec.state !== 'inactive') rec.stop()
+      return
+    }
+    if (micState !== 'idle') return
+    if (!window.navigator.mediaDevices?.getUserMedia) {
+      appendSystemNotice(setChat, 'mic', 'Микрофон недоступен в этом окружении.')
+      return
+    }
+    try {
+      const stream = await window.navigator.mediaDevices.getUserMedia({ audio: true })
+      micStreamRef.current = stream
+      const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
+      const mime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? ''
+      const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+      micChunksRef.current = []
+      rec.ondataavailable = (e): void => {
+        if (e.data.size > 0) micChunksRef.current.push(e.data)
+      }
+      rec.onstop = (): void => {
+        const blob = new Blob(micChunksRef.current, { type: rec.mimeType || 'audio/webm' })
+        stopMic()
+        void transcribeAndInsert(blob)
+      }
+      rec.onerror = (): void => {
+        stopMic()
+        setMicState('idle')
+        appendSystemNotice(setChat, 'mic', 'Ошибка записи с микрофона.')
+      }
+      micRecorderRef.current = rec
+      rec.start()
+      setMicState('recording')
+    } catch (err) {
+      stopMic()
+      setMicState('idle')
+      appendSystemNotice(
+        setChat,
+        'mic',
+        `Не удалось получить доступ к микрофону: ${err instanceof Error ? err.message : String(err)}`
+      )
     }
   }
 
@@ -1954,6 +2159,23 @@ function App(): React.ReactElement {
   }
 
   const running = engine?.state === 'running'
+  // Занятость активной сессии — остальные чаты продолжают работать.
+  const activeBusy = activeId ? sessionBusy[activeId] === true : false
+
+  const browserNavBtn: CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    border: `1px solid ${c.border}`,
+    background: c.inputBg,
+    color: c.text,
+    fontSize: 16,
+    cursor: 'pointer',
+    flexShrink: 0
+  }
   const stateLabels: Record<string, string> = {
     stopped: 'Движок остановлен',
     starting: 'Движок запускается…',
@@ -1995,8 +2217,9 @@ function App(): React.ReactElement {
     <div style={{ display: 'flex', height: '100vh', background: c.bg, color: c.text, fontFamily: 'system-ui, sans-serif', overflow: 'hidden' }}>
       <aside
         style={{
-          width: 296,
+          width: sidebarWidth,
           flexShrink: 0,
+          position: 'relative',
           background: c.sidebarBg,
           borderRight: `1px solid ${c.border}`,
           display: 'flex',
@@ -2236,6 +2459,19 @@ function App(): React.ReactElement {
                     <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.title}</span>
                   )}
                 </button>
+                {formatRelativeTime(s.updatedAt, now) && (
+                  <span
+                    style={{
+                      flexShrink: 0,
+                      fontSize: 11,
+                      color: c.textSecondary,
+                      whiteSpace: 'nowrap',
+                      padding: '0 2px'
+                    }}
+                  >
+                    {formatRelativeTime(s.updatedAt, now)}
+                  </span>
+                )}
                 <button
                   onClick={() => {
                     void renameChat(s.id, s.title)
@@ -2301,6 +2537,25 @@ function App(): React.ReactElement {
               </span>
             </div>
             <button
+              onClick={() => setView(view === 'browser' ? 'chat' : 'browser')}
+              title="Встроенный браузер"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 30,
+                height: 30,
+                borderRadius: 8,
+                border: `1px solid ${view === 'browser' ? c.accent : c.border}`,
+                background: 'transparent',
+                color: view === 'browser' ? c.accent : c.textSecondary,
+                cursor: 'pointer',
+                flexShrink: 0
+              }}
+            >
+              <IconGlobe />
+            </button>
+            <button
               onClick={() => setView(view === 'settings' ? 'chat' : 'settings')}
               title="Настройки"
               style={{
@@ -2321,6 +2576,21 @@ function App(): React.ReactElement {
             </button>
           </div>
         </div>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          title="Потяните, чтобы изменить ширину панели"
+          onPointerDown={startSidebarResize}
+          style={{
+            position: 'absolute',
+            top: 0,
+            right: -3,
+            width: 7,
+            height: '100%',
+            cursor: 'col-resize',
+            zIndex: 5
+          }}
+        />
       </aside>
 
       <main style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -2510,7 +2780,12 @@ function App(): React.ReactElement {
           </div>
         </header>
 
-        <div style={{ flex: 1, overflowY: 'auto' }}>
+        <div style={{ flex: 1, position: 'relative', minHeight: 0 }}>
+          <div
+            ref={chatScrollRef}
+            onScroll={handleChatScroll}
+            style={{ height: '100%', overflowY: 'auto' }}
+          >
           <div style={{ maxWidth: 860, margin: '0 auto', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
             {chat.length === 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', paddingTop: 120, gap: 8 }}>
@@ -2558,8 +2833,22 @@ function App(): React.ReactElement {
                         {entry.attachments && entry.attachments.length > 0 && (
                           <AttachmentStrip attachments={entry.attachments} c={c} />
                         )}
-                        {entry.content || '…'}
+                        <RichText text={entry.content || '…'} onOpenUrl={openInBrowser} linkColor={c.accent} />
                       </div>
+                      {entry.queued && (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: c.accent,
+                            border: `1px solid ${c.accent}`,
+                            borderRadius: 6,
+                            padding: '1px 6px',
+                            marginTop: 4
+                          }}
+                        >
+                          в очереди
+                        </span>
+                      )}
                       {timeLine}
                     </div>
                   </div>
@@ -2579,7 +2868,7 @@ function App(): React.ReactElement {
                       whiteSpace: 'pre-wrap'
                     }}
                   >
-                    {entry.content}
+                    <RichText text={entry.content} onOpenUrl={openInBrowser} linkColor={c.accent} />
                     {timeLine}
                   </div>
                 )
@@ -2592,16 +2881,46 @@ function App(): React.ReactElement {
                   {(() => {
                     const tc = parseRawToolJson(entry.content)
                     if (tc) return <ToolCallChip tool={tc.tool} raw={entry.content} c={c} />
-                    return <div style={{ whiteSpace: 'pre-wrap' }}>{entry.content || '…'}</div>
+                    return (
+                      <RichText
+                        text={entry.content || '…'}
+                        onOpenUrl={openInBrowser}
+                        linkColor={c.accent}
+                        style={{ whiteSpace: 'pre-wrap' }}
+                      />
+                    )
                   })()}
                   {timeLine}
                 </div>
               )
             })}
-            {busy && <TypingIndicator c={c} />}
+            {activeBusy && <TypingIndicator c={c} />}
             <style>{typingKeyframes}</style>
             <div ref={chatEndRef} />
           </div>
+          </div>
+          {showJumpButton && (
+            <button
+              onClick={scrollToBottom}
+              title="Перейти к последнему сообщению"
+              style={{
+                position: 'absolute',
+                right: 24,
+                bottom: 16,
+                width: 34,
+                height: 34,
+                borderRadius: '50%',
+                border: `1px solid ${c.border}`,
+                background: c.inputBg,
+                color: c.accent,
+                fontSize: 18,
+                cursor: 'pointer',
+                boxShadow: '0 2px 8px rgba(0,0,0,0.18)'
+              }}
+            >
+              ↓
+            </button>
+          )}
         </div>
 
         <div style={{ flexShrink: 0, padding: '12px 24px 20px' }}>
@@ -2631,7 +2950,8 @@ function App(): React.ReactElement {
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault()
-                  void send()
+                  if (e.ctrlKey || e.metaKey) void interruptAndSend()
+                  else void send()
                 }
               }}
               onPaste={(e) => {
@@ -2762,7 +3082,7 @@ function App(): React.ReactElement {
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <button
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={!activeId || busy}
+                  disabled={!activeId || activeBusy}
                   title="Прикрепить файл"
                   style={{
                     width: 26,
@@ -2770,14 +3090,14 @@ function App(): React.ReactElement {
                     borderRadius: '50%',
                     border: `1px solid ${c.border}`,
                     background: c.inputBg,
-                    color: activeId && !busy ? c.text : c.disabledIcon,
+                    color: activeId && !activeBusy ? c.text : c.disabledIcon,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     fontSize: 15,
                     lineHeight: 1,
                     padding: 0,
-                    cursor: activeId && !busy ? 'pointer' : 'default'
+                    cursor: activeId && !activeBusy ? 'pointer' : 'default'
                   }}
                 >
                   ＋
@@ -2795,57 +3115,113 @@ function App(): React.ReactElement {
                 <span
                   style={{
                     fontSize: 12,
-                    color: busy ? c.accent : c.textSecondary,
-                    animation: busy ? 'svoyPulse 1.5s ease-in-out infinite' : undefined
+                    color: activeBusy ? c.accent : c.textSecondary,
+                    animation: activeBusy ? 'svoyPulse 1.5s ease-in-out infinite' : undefined
                   }}
                 >
-                  {busy ? 'Ассистент отвечает…' : 'Enter — отправить, Shift+Enter — новая строка'}
+                  {activeBusy
+                    ? 'Ассистент отвечает · Enter — в очередь, Ctrl+Enter — прервать и отправить'
+                    : micState === 'recording'
+                      ? 'Говорите… нажмите микрофон ещё раз, чтобы завершить'
+                      : micState === 'transcribing'
+                        ? 'Распознаю речь…'
+                        : 'Enter — отправить, Shift+Enter — новая строка'}
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {busy && activeId && (
-                  <button
-                    onClick={() => void interrupt()}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      border: `1px solid ${c.border}`,
-                      background: c.inputBg,
-                      color: c.text,
-                      borderRadius: 8,
-                      padding: '5px 10px',
-                      fontSize: 12,
-                      fontFamily: 'inherit',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    <IconStop />
-                    Стоп
-                  </button>
+                {activeBusy && activeId && (
+                  <>
+                    {(draft.trim() || attachments.length > 0) && (
+                      <button
+                        onClick={() => void interruptAndSend()}
+                        title="Прервать текущий ответ и отправить этот текст"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          border: `1px solid ${c.accent}`,
+                          background: c.inputBg,
+                          color: c.accent,
+                          borderRadius: 8,
+                          padding: '5px 10px',
+                          fontSize: 12,
+                          fontFamily: 'inherit',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Прервать и отправить
+                      </button>
+                    )}
+                    <button
+                      onClick={() => void interrupt()}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        border: `1px solid ${c.border}`,
+                        background: c.inputBg,
+                        color: c.text,
+                        borderRadius: 8,
+                        padding: '5px 10px',
+                        fontSize: 12,
+                        fontFamily: 'inherit',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      <IconStop />
+                      Стоп
+                    </button>
+                  </>
                 )}
                 <button
+                  onClick={() => void toggleMic()}
+                  disabled={!activeId || activeBusy}
+                  title={
+                    micState === 'recording'
+                      ? 'Остановить запись'
+                      : micState === 'transcribing'
+                        ? 'Распознаю речь…'
+                        : 'Голосовой ввод'
+                  }
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: '50%',
+                    border: `1px solid ${micState === 'recording' ? c.accent : c.border}`,
+                    background: micState === 'recording' ? c.accent : c.inputBg,
+                    color: micState === 'recording' ? '#fff' : c.textSecondary,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: activeId && !activeBusy ? 'pointer' : 'default',
+                    animation:
+                      micState === 'recording' ? 'svoyPulse 1.5s ease-in-out infinite' : undefined
+                  }}
+                >
+                  <IconMic />
+                </button>
+                <button
                   onClick={() => void send()}
-                  disabled={!activeId || (!draft.trim() && attachments.length === 0) || busy}
-                  title="Отправить"
+                  disabled={!activeId || (!draft.trim() && attachments.length === 0)}
+                  title={activeBusy ? 'Добавить в очередь' : 'Отправить'}
                   style={{
                     width: 34,
                     height: 34,
                     borderRadius: '50%',
                     border: 'none',
                     background:
-                      activeId && (draft.trim() || attachments.length > 0) && !busy
+                      activeId && (draft.trim() || attachments.length > 0)
                         ? c.accent
                         : c.disabledBtn,
                     color:
-                      activeId && (draft.trim() || attachments.length > 0) && !busy
+                      activeId && (draft.trim() || attachments.length > 0)
                         ? '#fff'
                         : c.disabledIcon,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     cursor:
-                      activeId && (draft.trim() || attachments.length > 0) && !busy
+                      activeId && (draft.trim() || attachments.length > 0)
                         ? 'pointer'
                         : 'default'
                   }}
@@ -2859,6 +3235,133 @@ function App(): React.ReactElement {
       </>
         )}
       </main>
+
+      {view === 'browser' && (
+        <section
+          style={{
+            width: browserWidth,
+            flexShrink: 0,
+            position: 'relative',
+            display: 'flex',
+            flexDirection: 'column',
+            minWidth: 0,
+            background: c.bg,
+            borderLeft: `1px solid ${c.border}`
+          }}
+        >
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            title="Потяните, чтобы изменить ширину браузера"
+            onPointerDown={startBrowserResize}
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: -3,
+              width: 7,
+              height: '100%',
+              cursor: 'col-resize',
+              zIndex: 5
+            }}
+          />
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '8px 10px',
+              borderBottom: `1px solid ${c.border}`,
+              background: c.sidebarBg,
+              flexShrink: 0
+            }}
+          >
+            <button
+              onClick={() => setView('chat')}
+              title="Закрыть браузер"
+              style={{ ...browserNavBtn, width: 26, height: 26, fontSize: 18 }}
+            >
+              ×
+            </button>
+            <button
+              onClick={() => void api.browserBack()}
+              disabled={!browserCanBack}
+              title="Назад"
+              style={{ ...browserNavBtn, width: 26, height: 26, opacity: browserCanBack ? 1 : 0.4, cursor: browserCanBack ? 'pointer' : 'default' }}
+            >
+              ‹
+            </button>
+            <button
+              onClick={() => void api.browserForward()}
+              disabled={!browserCanForward}
+              title="Вперёд"
+              style={{ ...browserNavBtn, width: 26, height: 26, opacity: browserCanForward ? 1 : 0.4, cursor: browserCanForward ? 'pointer' : 'default' }}
+            >
+              ›
+            </button>
+            <button
+              onClick={() => void api.browserReload()}
+              title="Обновить"
+              style={{ ...browserNavBtn, width: 26, height: 26 }}
+            >
+              ↻
+            </button>
+            <input
+              value={addressDraft}
+              onChange={(e) => setAddressDraft(e.target.value)}
+              onFocus={() => {
+                addressFocusedRef.current = true
+              }}
+              onBlur={() => {
+                addressFocusedRef.current = false
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  navigateBrowser(addressDraft)
+                }
+              }}
+              placeholder="Адрес сайта"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: 28,
+                borderRadius: 7,
+                border: `1px solid ${c.border}`,
+                background: c.inputBg,
+                color: c.text,
+                padding: '0 8px',
+                fontSize: 12,
+                fontFamily: 'inherit'
+              }}
+            />
+            <button
+              onClick={() => navigateBrowser(addressDraft)}
+              title="Перейти"
+              style={{ ...browserNavBtn, width: 26, height: 26 }}
+            >
+              →
+            </button>
+          </div>
+          <div ref={browserHostRef} style={{ flex: 1, minHeight: 0, background: c.bg }} />
+          {(browserTitle || browserLoading) && (
+            <div
+              style={{
+                padding: '4px 10px',
+                borderTop: `1px solid ${c.border}`,
+                background: c.sidebarBg,
+                fontSize: 11,
+                color: c.textSecondary,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                flexShrink: 0
+              }}
+            >
+              {browserLoading ? 'Загрузка…' : browserTitle}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   )
 }

@@ -26,6 +26,15 @@ export const IPC = {
   UpdateDownload: 'update:download',
   UpdateInstall: 'update:install',
   UpdateEvents: 'update:events',
+  SpeechTranscribe: 'speech:transcribe',
+  BrowserShow: 'browser:show',
+  BrowserHide: 'browser:hide',
+  BrowserNavigate: 'browser:navigate',
+  BrowserBack: 'browser:back',
+  BrowserForward: 'browser:forward',
+  BrowserReload: 'browser:reload',
+  BrowserBounds: 'browser:bounds',
+  BrowserEvents: 'browser:events'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -58,6 +67,7 @@ export interface SessionInfo {
   id: string
   title: string
   createdAt: string
+  updatedAt?: string
   model?: string
 }
 
@@ -240,11 +250,12 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderMeta> = {
     baseURL: 'https://api.proxyapi.ru/v1',
     models: [
       'proxyapi/deepseek/deepseek-v4.1-flash',
+      'proxyapi/tencent/hy4-flash',
       'proxyapi/z-ai/glm-5.4',
       'proxyapi/moonshotai/kimi-k3.1-pro',
       'proxyapi/qwen/qwen4-max'
     ],
-    chainModel: 'proxyapi/deepseek/deepseek-v4.1-flash',
+    chainModel: 'proxyapi/tencent/hy4-flash',
     hint: 'Платный провайдер Milutti: рублёвый баланс, много моделей одним ключом.',
     keysUrl: 'https://proxyapi.ru'
   }
@@ -308,6 +319,14 @@ export function assessComplexity(text: string, attachmentCount: number): Complex
   return { complex: score >= 5, score }
 }
 
+/** Добавляет https:// к адресу без схемы. Чистая функция для тестов. */
+export function normalizeBrowserUrl(raw: string): string {
+  const value = String(raw ?? '').trim()
+  if (!value) return ''
+  if (/^https?:\/\//i.test(value) || /^file:\/\//i.test(value)) return value
+  return `https://${value}`
+}
+
 export interface AppSettings {
   provider: ProviderId
   apiKey: string
@@ -356,6 +375,24 @@ export interface UpdateStatus {
   error?: string
 }
 
+/** Прямоугольник области контента в CSS-пикселях окна. */
+export interface BrowserBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface BrowserState {
+  url: string
+  title: string
+  loading: boolean
+  canBack: boolean
+  canForward: boolean
+}
+
+export type BrowserEvent = { type: 'state'; state: BrowserState }
+
 export interface IpcApi {
   ping(req: PingRequest): Promise<PingResponse>
   engineStart(): Promise<EngineStatus>
@@ -385,6 +422,15 @@ export interface IpcApi {
   updateDownload(): Promise<UpdateStatus>
   updateInstall(): Promise<void>
   onUpdateEvent(listener: (status: UpdateStatus) => void): () => void
+  speechTranscribe(audio: { data: ArrayBuffer; mime: string }): Promise<{ text: string }>
+  browserShow(bounds: BrowserBounds): Promise<void>
+  browserHide(): Promise<void>
+  browserNavigate(url: string): Promise<void>
+  browserBack(): Promise<void>
+  browserForward(): Promise<void>
+  browserReload(): Promise<void>
+  browserBounds(bounds: BrowserBounds): Promise<void>
+  onBrowserEvent(listener: (event: BrowserEvent) => void): () => void
 }
 
 export const IPC_API_KEY = '__miluttiIpcApi__'

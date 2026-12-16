@@ -53,8 +53,20 @@ export interface EngineStatusInfo {
 interface TrackedMessage {
   role: 'user' | 'assistant'
   order: string[]
+  /** O(1) проверка «уже есть ли часть» вместо order.includes() за O(n) на дельту. */
+  orderSet: Set<string>
+  /** Все части, кроме активной последней. */
   parts: Map<string, string>
+  /** Уже склеенный префикс (части до последней). */
+  prefix: string
+  /** Активная (последняя) часть — растёт при каждом delta. */
+  tail: string
+  prefixDirty: boolean
+  /** Кэш результата render(). */
+  rendered?: string
 }
+
+const MAX_TRACKED_MESSAGES = 2000
 
 interface RunningServer {
   url: string
@@ -68,11 +80,17 @@ function waitForServer(
   return new Promise((resolve, reject) => {
     let output = ''
     let settled = false
+    let poll: ReturnType<typeof setInterval> | undefined
+    // Вывод процесса может быть неограниченным — храним только хвост.
+    const appendOutput = (chunk: Buffer): void => {
+      output = (output + chunk.toString()).slice(-16 * 1024)
+    }
 
     const settle = (fn: () => void): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (poll) clearInterval(poll)
       fn()
     }
 
@@ -87,7 +105,7 @@ function waitForServer(
       settle(() => reject(new Error(`Timeout waiting for opencode server after ${opts.timeout}ms`)))
     }, opts.timeout)
 
-    const poll = setInterval(() => {
+    poll = setInterval(() => {
       if (settled) {
         clearInterval(poll)
         return
@@ -101,19 +119,17 @@ function waitForServer(
     }, 500)
 
     proc.stdout?.on('data', (chunk: Buffer) => {
-      output += chunk.toString()
+      appendOutput(chunk)
       tryParse()
     })
     proc.stderr?.on('data', (chunk: Buffer) => {
-      output += chunk.toString()
+      appendOutput(chunk)
       tryParse()
     })
     proc.on('error', (err) => {
-      clearInterval(poll)
       settle(() => reject(err))
     })
     proc.on('exit', (code) => {
-      clearInterval(poll)
       settle(() => reject(new Error(`opencode server exited with code ${code}\n${output}`)))
     })
   })
@@ -182,12 +198,8 @@ async function spawnServer(options: {
       ...(Object.keys(staticModels).length > 0 ? { models: staticModels } : {}),
     }
   }
-  if (Object.keys(providerConfig).length > 0) {
-    configContent = { provider: providerConfig }
-  }
-  if (options.defaultModel) {
-    configContent = { ...configContent, model: options.defaultModel }
-  }
+  // Сборка конфигурации в одном месте: раньше блок дублировался и второй
+  // проход молча перезаписывал уже добавленные поля.
   if (Object.keys(providerConfig).length > 0) {
     configContent = { provider: providerConfig }
   }
@@ -312,8 +324,17 @@ function getFreePort(): Promise<number> {
   })
 }
 
-function toSessionInfo(id: string, title: string, createdMs: number, model?: { id?: string; providerID?: string } | null): SessionInfo {
+function toSessionInfo(
+  id: string,
+  title: string,
+  createdMs: number,
+  model?: { id?: string; providerID?: string } | null,
+  updatedMs?: number
+): SessionInfo {
   const info: SessionInfo = { id, title, createdAt: new Date(createdMs).toISOString() }
+  if (typeof updatedMs === 'number' && Number.isFinite(updatedMs) && updatedMs > 0) {
+    info.updatedAt = new Date(updatedMs).toISOString()
+  }
   if (model?.providerID && model.id) info.model = `${model.providerID}/${model.id}`
   return info
 }
@@ -493,6 +514,28 @@ export function stripMarkdownEmphasis(text: string): string {
   return text.replace(ASTERISK_MARKUP_RE, '$2')
 }
 
+/**
+ * Простая очередь взаимно исключающих асинхронных секций.
+ *
+ * IPC-обработчики могут вызвать start()/stop() одновременно (кнопка в UI,
+ * сохранение настроек, выход из приложения). Без сериализации проверка
+ * currentState и последующая мутация состояния образуют гонку: два start()
+ * могут породить два дочерних процесса, а stop() может вылететь между
+ * stop() и start() из SettingsSave.
+ */
+class AsyncMutex {
+  private tail: Promise<void> = Promise.resolve()
+
+  runExclusive<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(task, task)
+    this.tail = result.then(
+      () => undefined,
+      () => undefined
+    )
+    return result
+  }
+}
+
 export class OpencodeEngine implements EngineLike {
   private currentState: EngineLifecycleState = 'stopped'
   private cwd = process.cwd()
@@ -500,13 +543,15 @@ export class OpencodeEngine implements EngineLike {
   private client: OpencodeClient | undefined
   private port: number | undefined
   private password: string | undefined
-  private listeners = new Set<(event: SessionEvent) => void>()
-  private messages = new Map<string, TrackedMessage>()
-  private streamAbort: (() => void) | undefined
+  private readonly lifecycle = new AsyncMutex()
+  private readonly listeners = new Set<(event: SessionEvent) => void>()
+  private readonly messages = new Map<string, TrackedMessage>()
+  private pumpTask: Promise<void> | undefined
+  private pumpController: AbortController | undefined
   private defaultModelRef: { providerID: string; id: string } | undefined
   private lastErrorSignature = new Map<string, string>()
   private fallbackChain: string[] = []
-  private fallbackIndex = 0
+  private readonly fallbackCursorBySession = new Map<string, number>()
   private fallbackEnabled = false
   private lastPromptBySession = new Map<
     string,
@@ -517,7 +562,8 @@ export class OpencodeEngine implements EngineLike {
 
   setFallbackChain(chain: string[], enabled: boolean): void {
     this.fallbackChain = chain.filter((m) => parseModelRef(m))
-    this.fallbackIndex = 0
+    // Курсор fallback — состояние конкретной сессии, а не всего движка.
+    this.fallbackCursorBySession.clear()
     this.fallbackEnabled = enabled && this.fallbackChain.length > 0
     if (!this.fallbackEnabled) this.fallbackChain = []
   }
@@ -542,6 +588,10 @@ export class OpencodeEngine implements EngineLike {
   }
 
   async start(options: EngineOptions): Promise<EngineHandle> {
+    return this.lifecycle.runExclusive(() => this.startLocked(options))
+  }
+
+  private async startLocked(options: EngineOptions): Promise<EngineHandle> {
     if (this.currentState === 'running' || this.currentState === 'starting') {
       return { url: this.server?.url, port: this.port }
     }
@@ -583,7 +633,7 @@ export class OpencodeEngine implements EngineLike {
         this.defaultModelRef = parseModelRef(options.defaultModel)
       }
       this.currentState = 'running'
-      void this.pumpEvents()
+      this.pumpTask = this.pumpEvents()
       return { url: this.server.url, port }
     } catch (err) {
       this.currentState = 'error'
@@ -592,22 +642,34 @@ export class OpencodeEngine implements EngineLike {
   }
 
   async stop(): Promise<void> {
-    if (!this.server) {
+    return this.lifecycle.runExclusive(() => this.stopLocked())
+  }
+
+  private async stopLocked(): Promise<void> {
+    const server = this.server
+    if (!server) {
       this.currentState = 'stopped'
       return
     }
     this.currentState = 'stopping'
-    const abortStream = this.streamAbort
-    this.streamAbort = undefined
-    this.messages.clear()
-    if (abortStream) {
-      try {
-        abortStream()
-      } catch {
-        /* ignore */
-      }
+    const controller = this.pumpController
+    this.pumpController = undefined
+    controller?.abort()
+    // Pump — fire-and-forget задача. Дожидаемся её завершения с жёстким
+    // лимитом, иначе старый поток событий может перезаписать streamAbort
+    // следующего запуска и оставить движок без событий.
+    const pump = this.pumpTask
+    this.pumpTask = undefined
+    if (pump) {
+      await Promise.race([
+        pump.catch(() => undefined),
+        new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+      ])
     }
-    this.server.close()
+    this.messages.clear()
+    this.lastErrorSignature.clear()
+    this.fallbackCursorBySession.clear()
+    server.close()
     this.server = undefined
     this.client = undefined
     this.port = undefined
@@ -631,7 +693,7 @@ export class OpencodeEngine implements EngineLike {
     if (this.defaultModelRef) {
       await this.switchSessionModel(info.id, this.defaultModelRef)
     }
-    return toSessionInfo(info.id, info.title, info.time.created, info.model)
+    return toSessionInfo(info.id, info.title, info.time.created, info.model, info.time.updated)
   }
 
   async switchSessionModel(
@@ -724,7 +786,9 @@ export class OpencodeEngine implements EngineLike {
       )
     }
     const list = res.data.data ?? []
-    return list.map((s) => toSessionInfo(s.id, s.title, s.time.created))
+    return list.map((s) =>
+      toSessionInfo(s.id, s.title, s.time.created, undefined, s.time.updated)
+    )
   }
 
   async fetchMessages(sessionId: string, directory?: string): Promise<SessionMessage[]> {
@@ -844,6 +908,7 @@ export class OpencodeEngine implements EngineLike {
     if (!this.password) throw new Error('engine not running')
     this.lastPromptBySession.set(sessionId, { content, files })
     this.fallbackAttempts.delete(sessionId)
+    this.fallbackCursorBySession.delete(sessionId)
     await this.postPrompt(sessionId, content, files)
   }
 
@@ -882,7 +947,10 @@ export class OpencodeEngine implements EngineLike {
     if (!this.fallbackEnabled || this.fallbackChain.length === 0) {
       throw new Error(rawError)
     }
-    let pos = this.fallbackIndex
+    let pos = Math.min(
+      this.fallbackCursorBySession.get(sessionId) ?? 0,
+      this.fallbackChain.length - 1
+    )
     try {
       const m = await this.getSessionModel(sessionId)
       const ref = m ? parseModelRef(m) : undefined
@@ -893,7 +961,7 @@ export class OpencodeEngine implements EngineLike {
         if (byProvider >= 0) pos = byProvider
       }
     } catch {
-      /* keep fallbackIndex */
+      /* keep per-session cursor */
     }
     const attempts = (this.fallbackAttempts.get(sessionId) ?? 0) + 1
     if (attempts > this.fallbackChain.length) {
@@ -907,11 +975,10 @@ export class OpencodeEngine implements EngineLike {
       return
     }
     this.fallbackAttempts.set(sessionId, attempts)
-    const fromModel =
-      pos >= 0 ? this.fallbackChain[pos] : this.fallbackChain[this.fallbackIndex]
-    const nextPos = pos >= 0 ? (pos + 1) % this.fallbackChain.length : 0
+    const fromModel = this.fallbackChain[pos] ?? this.fallbackChain[0]
+    const nextPos = (pos + 1) % this.fallbackChain.length
     const toModel = this.fallbackChain[nextPos]
-    this.fallbackIndex = nextPos
+    this.fallbackCursorBySession.set(sessionId, nextPos)
     await this.serverBroadcastModel(sessionId, toModel)
     this.emit({
       type: 'fallback',
@@ -1030,21 +1097,77 @@ export class OpencodeEngine implements EngineLike {
   private ensureTracked(messageId: string, role?: 'user' | 'assistant'): TrackedMessage {
     let tracked = this.messages.get(messageId)
     if (!tracked) {
-      tracked = { role: role ?? 'assistant', order: [], parts: new Map() }
+      if (this.messages.size >= MAX_TRACKED_MESSAGES) {
+        const oldest = this.messages.keys().next().value
+        if (typeof oldest === 'string') this.messages.delete(oldest)
+      }
+      tracked = {
+        role: role ?? 'assistant',
+        order: [],
+        orderSet: new Set(),
+        parts: new Map(),
+        prefix: '',
+        tail: '',
+        prefixDirty: false
+      }
       this.messages.set(messageId, tracked)
-    } else if (role) {
+    } else if (role && tracked.role !== role) {
       tracked.role = role
+      tracked.rendered = undefined
     }
     return tracked
   }
 
-  private render(tracked: TrackedMessage): string {
-    const chunks: string[] = []
-    for (const partId of tracked.order) {
-      const text = tracked.parts.get(partId)
-      if (text) chunks.push(text)
+  /** Добавляет часть в порядок, не перезаписывая уже полученный текст. */
+  private ensurePart(tracked: TrackedMessage, partId: string): void {
+    if (tracked.orderSet.has(partId)) return
+    const last = tracked.order[tracked.order.length - 1]
+    if (last !== undefined) {
+      tracked.parts.set(last, tracked.tail)
+      tracked.prefix += (tracked.prefix ? '\n' : '') + tracked.tail
     }
-    return tracked.role === 'assistant' ? stripMarkdownEmphasis(chunks.join('\n')) : chunks.join('\n')
+    tracked.order.push(partId)
+    tracked.orderSet.add(partId)
+    tracked.tail = ''
+    tracked.rendered = undefined
+  }
+
+  /** Обновляет текст части. Дельта активной части — O(1) без пересборки. */
+  private setPart(
+    tracked: TrackedMessage,
+    partId: string,
+    text: string,
+    isDelta: boolean
+  ): void {
+    if (partId === tracked.order[tracked.order.length - 1]) {
+      tracked.tail = isDelta ? tracked.tail + text : text
+    } else {
+      tracked.parts.set(partId, isDelta ? (tracked.parts.get(partId) ?? '') + text : text)
+      tracked.prefixDirty = true
+    }
+    tracked.rendered = undefined
+  }
+
+  private render(tracked: TrackedMessage): string {
+    if (tracked.rendered !== undefined) return tracked.rendered
+    if (tracked.prefixDirty) {
+      const last = tracked.order[tracked.order.length - 1]
+      const chunks: string[] = []
+      for (const partId of tracked.order) {
+        if (partId === last) continue
+        const text = tracked.parts.get(partId)
+        if (text) chunks.push(text)
+      }
+      tracked.prefix = chunks.join('\n')
+      tracked.prefixDirty = false
+    }
+    const joined = tracked.tail
+      ? tracked.prefix
+        ? `${tracked.prefix}\n${tracked.tail}`
+        : tracked.tail
+      : tracked.prefix
+    tracked.rendered = tracked.role === 'assistant' ? stripMarkdownEmphasis(joined) : joined
+    return tracked.rendered
   }
 
   private emitText(
@@ -1072,9 +1195,8 @@ export class OpencodeEngine implements EngineLike {
         const item = data.item as { payload?: { text?: string } } | undefined
         if (!messageID) return
         const tracked = this.ensureTracked(messageID, 'user')
-        const text = item?.payload?.text ?? ''
-        tracked.parts.set(messageID, text)
-        if (!tracked.order.includes(messageID)) tracked.order.push(messageID)
+        this.ensurePart(tracked, messageID)
+        this.setPart(tracked, messageID, item?.payload?.text ?? '', false)
         this.emitText(sessionId, messageID, tracked, Date.now())
         return
       }
@@ -1085,9 +1207,8 @@ export class OpencodeEngine implements EngineLike {
         const prompt = data.prompt as { text?: string } | undefined
         if (!messageID) return
         const tracked = this.ensureTracked(messageID, 'user')
-        const text = prompt?.text ?? (data.text as string) ?? ''
-        tracked.parts.set(messageID, text)
-        if (!tracked.order.includes(messageID)) tracked.order.push(messageID)
+        this.ensurePart(tracked, messageID)
+        this.setPart(tracked, messageID, prompt?.text ?? (data.text as string) ?? '', false)
         this.emitText(sessionId, messageID, tracked, Date.now())
         return
       }
@@ -1102,11 +1223,11 @@ export class OpencodeEngine implements EngineLike {
         const textId = (data.ordinal !== undefined ? String(data.ordinal) : (data.textID as string) ?? messageId)
         if (!messageId) return
         const tracked = this.ensureTracked(messageId)
-        if (!tracked.order.includes(textId)) tracked.order.push(textId)
+        this.ensurePart(tracked, textId)
         if (typeof data.text === 'string') {
-          tracked.parts.set(textId, data.text)
+          this.setPart(tracked, textId, data.text, false)
         } else if (typeof data.delta === 'string') {
-          tracked.parts.set(textId, (tracked.parts.get(textId) ?? '') + data.delta)
+          this.setPart(tracked, textId, data.delta, true)
         }
         this.emitText(sessionId, messageId, tracked, (data.timestamp as number) ?? Date.now())
         return
@@ -1216,13 +1337,14 @@ export class OpencodeEngine implements EngineLike {
     const client = this.client
     if (!client) return
     const controller = new AbortController()
-    this.streamAbort = () => controller.abort()
+    this.pumpController = controller
     try {
       const sub = await client.v2.event.subscribe({
         signal: controller.signal,
       })
       const stream = sub.stream
       for await (const ev of stream) {
+        if (controller.signal.aborted) break
         this.handleEvent(ev)
       }
     } catch (err) {
@@ -1230,7 +1352,9 @@ export class OpencodeEngine implements EngineLike {
         console.error('[engine] event stream error:', err)
       }
     } finally {
-      this.streamAbort = undefined
+      // Только «свой» контроллер имеет право сбрасывать поле: старый pump
+      // не должен затирать ссылку на новый после перезапуска движка.
+      if (this.pumpController === controller) this.pumpController = undefined
     }
   }
 }

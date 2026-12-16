@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, IPC_API_KEY, type IpcApi, type SessionEvent, type AppSettings, type UpdateStatus } from '@milutti/shared'
+import { IPC, IPC_API_KEY, type IpcApi, type SessionEvent, type AppSettings, type UpdateStatus, type BrowserBounds, type BrowserEvent } from '@milutti/shared'
 
 const api: IpcApi = {
   ping: (req) => ipcRenderer.invoke(IPC.Ping, req),
@@ -47,6 +47,20 @@ const api: IpcApi = {
     const handler = (_e: unknown, status: UpdateStatus): void => listener(status)
     ipcRenderer.on(IPC.UpdateEvents, handler)
     return () => ipcRenderer.removeListener(IPC.UpdateEvents, handler)
+  },
+  speechTranscribe: (audio: { data: ArrayBuffer; mime: string }) =>
+    ipcRenderer.invoke(IPC.SpeechTranscribe, audio),
+  browserShow: (bounds: BrowserBounds) => ipcRenderer.invoke(IPC.BrowserShow, bounds),
+  browserHide: () => ipcRenderer.invoke(IPC.BrowserHide),
+  browserNavigate: (url: string) => ipcRenderer.invoke(IPC.BrowserNavigate, url),
+  browserBack: () => ipcRenderer.invoke(IPC.BrowserBack),
+  browserForward: () => ipcRenderer.invoke(IPC.BrowserForward),
+  browserReload: () => ipcRenderer.invoke(IPC.BrowserReload),
+  browserBounds: (bounds: BrowserBounds) => ipcRenderer.invoke(IPC.BrowserBounds, bounds),
+  onBrowserEvent: (listener: (event: BrowserEvent) => void) => {
+    const handler = (_e: unknown, event: BrowserEvent): void => listener(event)
+    ipcRenderer.on(IPC.BrowserEvents, handler)
+    return () => ipcRenderer.removeListener(IPC.BrowserEvents, handler)
   }
 }
 

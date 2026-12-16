@@ -15,9 +15,12 @@
     "dev": "pnpm --filter @milutti/desktop dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "lint": "pnpm -r lint"
   },
   "devDependencies": {
-    "sharp": "^0.35.6"
+    "sharp": "^0.35.6",
+    "vitest": "^5.1.2"
   }
 }

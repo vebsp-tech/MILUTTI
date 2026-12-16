@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, WebContentsView } from 'electron'
 import { copyFile, mkdir, readdir, readFile, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { basename, join } from 'path'
@@ -14,7 +14,10 @@ import {
   type ModelInfo,
   type ProjectInfo,
   type ProviderId,
-  type SettingsSaveResult
+  type SettingsSaveResult,
+  type BrowserBounds,
+  type BrowserState,
+  normalizeBrowserUrl
 } from '@milutti/shared'
 import { OpencodeEngine, parseModelRef } from '@milutti/engine'
 import { checkForUpdates, downloadUpdate, initUpdater, installUpdate } from './updater'
@@ -48,6 +51,28 @@ function engineStatusPayload(): { state: string; port?: number } {
   return { state: status.state, port: status.port }
 }
 
+/**
+ * Очередь для операций read-modify-write над персистентным состоянием.
+ * IPC-хендлеры вызываются параллельно: без очереди два settings:save могут
+ * прочитать один и тот же settingsCache и потерять apiKeys друг друга.
+ */
+function createWriteQueue() {
+  let tail: Promise<unknown> = Promise.resolve()
+  return {
+    run<T>(task: () => Promise<T>): Promise<T> {
+      const result: Promise<T> = tail.then(task, task)
+      tail = result.then(
+        () => undefined,
+        () => undefined
+      )
+      return result
+    }
+  }
+}
+
+const settingsWrites = createWriteQueue()
+const projectsWrites = createWriteQueue()
+
 interface ProjectStore {
   projects: ProjectInfo[]
 }
@@ -70,6 +95,7 @@ async function loadProjects(): Promise<ProjectInfo[]> {
   return projectsCache
 }
 
+/** Низкоуровневая запись. Вызывать только внутри projectsWrites.run(). */
 async function saveProjects(list: ProjectInfo[]): Promise<void> {
   projectsCache = list
   await mkdir(app.getPath('userData'), { recursive: true })
@@ -197,14 +223,16 @@ async function loadSettings(): Promise<AppSettings> {
   return settingsCache
 }
 
-async function saveSettings(next: AppSettings): Promise<AppSettings> {
-  const prev = await loadSettings()
-  const incoming: AppSettings = { ...next, apiKeys: { ...prev.apiKeys, ...next.apiKeys } }
-  const normalized = normalizeSettings(incoming)
-  settingsCache = normalized
-  await mkdir(app.getPath('userData'), { recursive: true })
-  await writeFile(settingsFile(), JSON.stringify(normalized, null, 2), 'utf8')
-  return normalized
+function saveSettings(next: AppSettings): Promise<AppSettings> {
+  return settingsWrites.run(async () => {
+    const prev = await loadSettings()
+    const incoming: AppSettings = { ...next, apiKeys: { ...prev.apiKeys, ...next.apiKeys } }
+    const normalized = normalizeSettings(incoming)
+    settingsCache = normalized
+    await mkdir(app.getPath('userData'), { recursive: true })
+    await writeFile(settingsFile(), JSON.stringify(normalized, null, 2), 'utf8')
+    return normalized
+  })
 }
 
 async function addProject(): Promise<ProjectInfo | null> {
@@ -218,30 +246,36 @@ async function addProject(): Promise<ProjectInfo | null> {
     : await dialog.showOpenDialog({ properties: ['openDirectory'], buttonLabel: 'Добавить' })
   if (result.canceled || result.filePaths.length === 0) return null
   const p = result.filePaths[0]
-  const list = await loadProjects()
-  const existing = list.find((x) => x.path === p)
-  if (existing) return existing
-  const info: ProjectInfo = {
-    id: Buffer.from(p).toString('base64url'),
-    name: basename(p),
-    path: p
-  }
-  await saveProjects([...list, info])
-  return info
+  return projectsWrites.run(async () => {
+    const list = await loadProjects()
+    const existing = list.find((x) => x.path === p)
+    if (existing) return existing
+    const info: ProjectInfo = {
+      id: Buffer.from(p).toString('base64url'),
+      name: basename(p),
+      path: p
+    }
+    await saveProjects([...list, info])
+    return info
+  })
 }
 
 async function removeProject(id: string): Promise<void> {
-  const list = await loadProjects()
-  await saveProjects(list.filter((p) => p.id !== id))
+  return projectsWrites.run(async () => {
+    const list = await loadProjects()
+    await saveProjects(list.filter((p) => p.id !== id))
+  })
 }
 
 async function renameProject(id: string, name: string): Promise<ProjectInfo | null> {
-  const list = await loadProjects()
-  const target = list.find((p) => p.id === id)
-  if (!target) return null
-  const updated = { ...target, name }
-  await saveProjects(list.map((p) => (p.id === id ? updated : p)))
-  return updated
+  return projectsWrites.run(async () => {
+    const list = await loadProjects()
+    const target = list.find((p) => p.id === id)
+    if (!target) return null
+    const updated = { ...target, name }
+    await saveProjects(list.map((p) => (p.id === id ? updated : p)))
+    return updated
+  })
 }
 
 function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['start']>[0] {
@@ -412,6 +446,95 @@ function iconPath(): string | undefined {
   return found
 }
 
+// ── Встроенный браузер (нативный WebContentsView поверх области контента) ──
+let browserView: WebContentsView | null = null
+let browserUrl = ''
+let browserTitle = 'Браузер'
+let browserLoading = false
+let browserRect: BrowserBounds = { x: 0, y: 0, width: 0, height: 0 }
+
+function emitBrowserState(): void {
+  if (!browserView) return
+  const wc = browserView.webContents
+  const state: BrowserState = {
+    url: browserUrl || wc.getURL(),
+    title: browserTitle || wc.getTitle() || 'Браузер',
+    loading: browserLoading,
+    canBack: wc.navigationHistory.canGoBack(),
+    canForward: wc.navigationHistory.canGoForward()
+  }
+  for (const win of BrowserWindow.getAllWindows()) {
+    win.webContents.send(IPC.BrowserEvents, { type: 'state', state })
+  }
+}
+
+function ensureBrowserView(win: BrowserWindow): WebContentsView {
+  if (browserView) return browserView
+  const view = new WebContentsView({
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  browserView = view
+  win.contentView.addChildView(view)
+  view.setVisible(false)
+
+  const wc = view.webContents
+  wc.on('did-start-loading', () => {
+    browserLoading = true
+    emitBrowserState()
+  })
+  wc.on('did-stop-loading', () => {
+    browserLoading = false
+    emitBrowserState()
+  })
+  wc.on('did-finish-load', () => {
+    browserUrl = wc.getURL()
+    browserTitle = wc.getTitle() || browserTitle
+    browserLoading = false
+    emitBrowserState()
+  })
+  wc.on('did-navigate', (_e, url) => {
+    browserUrl = url
+    emitBrowserState()
+  })
+  wc.on('did-navigate-in-page', (_e, url) => {
+    browserUrl = url
+    emitBrowserState()
+  })
+  wc.on('page-title-updated', (_e, title) => {
+    browserTitle = title
+    emitBrowserState()
+  })
+  wc.on('render-process-gone', () => {
+    console.warn('[browser] renderer crashed')
+    browserLoading = false
+    emitBrowserState()
+  })
+  // Ссылки с target="_blank" открываем в том же встроенном браузере.
+  wc.setWindowOpenHandler(({ url }) => {
+    try {
+      void wc.loadURL(url)
+    } catch (err) {
+      console.error('[browser] open failed:', err)
+    }
+    return { action: 'deny' }
+  })
+  return view
+}
+
+function applyBrowserBounds(): void {
+  if (!browserView) return
+  browserView.setBounds({
+    x: Math.max(0, Math.round(browserRect.x)),
+    y: Math.max(0, Math.round(browserRect.y)),
+    width: Math.max(1, Math.round(browserRect.width)),
+    height: Math.max(1, Math.round(browserRect.height))
+  })
+}
+
 function createWindow(): void {
   const startHidden = process.argv.includes('--hidden')
   const win = new BrowserWindow({
@@ -427,8 +550,21 @@ function createWindow(): void {
     }
   })
 
+  win.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(permission === 'media')
+  })
+
   win.once('ready-to-show', () => {
     if (!startHidden) win.show()
+  })
+
+  win.on('closed', () => {
+    // WebContentsView живёт внутри окна — сбрасываем ссылку, иначе после
+    // повторного создания окна мы бы пытались переиспользовать мёртвый view.
+    browserView = null
+    browserUrl = ''
+    browserTitle = 'Браузер'
+    browserLoading = false
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -502,6 +638,38 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle(IPC.ModelList, () => engine.listModels())
 
+  ipcMain.handle(
+    IPC.SpeechTranscribe,
+    async (_e, audio: { data: ArrayBuffer; mime: string }): Promise<{ text: string }> => {
+      const s = await loadSettings()
+      const candidates: Array<{ provider: ProviderId; baseUrl: string; model: string }> = [
+        { provider: 'groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' },
+        { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'whisper-1' }
+      ]
+      for (const cand of candidates) {
+        const key = s.apiKeys[cand.provider] || (cand.provider === s.provider ? s.apiKey : '') || process.env[PROVIDER_INFO[cand.provider].envKey] || ''
+        if (!key) continue
+        const buf = Buffer.from(audio.data as unknown as ArrayBuffer)
+        const form = new FormData()
+        form.append('file', new Blob([buf], { type: audio.mime || 'audio/webm' }), 'audio.webm')
+        form.append('model', cand.model)
+        const res = await fetch(`${cand.baseUrl}/audio/transcriptions`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}` },
+          body: form,
+          signal: AbortSignal.timeout(60000)
+        })
+        if (!res.ok) {
+          const detail = await res.text().catch(() => '')
+          throw new Error(`speech transcription failed [${res.status}]: ${detail.slice(0, 300)}`)
+        }
+        const json = (await res.json()) as { text?: string }
+        return { text: (json.text ?? '').trim() }
+      }
+      throw new Error('Нет ключа Groq или OpenAI — голосовой ввод недоступен')
+    }
+  )
+
   ipcMain.handle(IPC.ProjectList, () => loadProjects())
   ipcMain.handle(IPC.ProjectAdd, () => addProject())
   ipcMain.handle(IPC.ProjectRemove, (_e, id: string) => removeProject(id))
@@ -563,6 +731,56 @@ app.whenReady().then(async () => {
   ipcMain.handle(IPC.UpdateCheck, () => checkForUpdates())
   ipcMain.handle(IPC.UpdateDownload, () => downloadUpdate())
   ipcMain.handle(IPC.UpdateInstall, () => installUpdate())
+
+  ipcMain.handle(IPC.BrowserShow, (e, bounds: BrowserBounds) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win) return
+    const view = ensureBrowserView(win)
+    browserRect = bounds
+    applyBrowserBounds()
+    view.setVisible(true)
+    emitBrowserState()
+  })
+  ipcMain.handle(IPC.BrowserHide, () => {
+    browserView?.setVisible(false)
+  })
+  ipcMain.handle(IPC.BrowserBounds, (_e, bounds: BrowserBounds) => {
+    browserRect = bounds
+    applyBrowserBounds()
+  })
+  ipcMain.handle(IPC.BrowserNavigate, (e, url: string) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win) return
+    const view = ensureBrowserView(win)
+    const target = normalizeBrowserUrl(url)
+    if (!target) return
+    browserUrl = target
+    browserLoading = true
+    emitBrowserState()
+    try {
+      void view.webContents.loadURL(target).catch((err) => {
+        console.error('[browser] load failed:', err)
+        browserLoading = false
+        browserUrl = view.webContents.getURL() || target
+        emitBrowserState()
+      })
+    } catch (err) {
+      browserLoading = false
+      emitBrowserState()
+      throw err
+    }
+  })
+  ipcMain.handle(IPC.BrowserBack, () => {
+    const h = browserView?.webContents.navigationHistory
+    if (h?.canGoBack()) h.goBack()
+  })
+  ipcMain.handle(IPC.BrowserForward, () => {
+    const h = browserView?.webContents.navigationHistory
+    if (h?.canGoForward()) h.goForward()
+  })
+  ipcMain.handle(IPC.BrowserReload, () => {
+    browserView?.webContents.reload()
+  })
 
   engine.onEvent((event) => {
     for (const win of BrowserWindow.getAllWindows()) {
