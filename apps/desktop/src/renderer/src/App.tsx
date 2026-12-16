@@ -302,21 +302,53 @@ const typingKeyframes = `
 }
 `
 
-function TypingIndicator({ c }: { c: Palette }): React.ReactElement {
+function TypingIndicator({
+  c,
+  thought
+}: {
+  c: Palette
+  thought?: string
+}): React.ReactElement {
   const ring = 'radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px))'
+  const text = (thought ?? '').trim()
   return (
-    <span
-      style={{
-        width: 16,
-        height: 16,
-        borderRadius: '50%',
-        background: `conic-gradient(from 0deg, ${hexToRgba(c.accent, 0.12)} 0%, ${c.accent} 100%)`,
-        WebkitMask: ring,
-        mask: ring,
-        display: 'block',
-        animation: 'svoySpin 0.8s linear infinite'
-      }}
-    />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: '100%' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: c.textSecondary }}>
+        <span
+          style={{
+            width: 16,
+            height: 16,
+            borderRadius: '50%',
+            background: `conic-gradient(from 0deg, ${hexToRgba(c.accent, 0.12)} 0%, ${c.accent} 100%)`,
+            WebkitMask: ring,
+            mask: ring,
+            display: 'block',
+            flexShrink: 0,
+            animation: 'svoySpin 0.8s linear infinite'
+          }}
+        />
+        Думаю…
+      </div>
+      {text && (
+        <div
+          style={{
+            borderLeft: `2px solid ${c.accent}`,
+            padding: '6px 10px',
+            background: c.inputBg,
+            borderRadius: '0 8px 8px 0',
+            fontSize: 12,
+            lineHeight: 1.55,
+            color: c.textSecondary,
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+            maxHeight: 160,
+            overflowY: 'auto'
+          }}
+        >
+          {text}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -929,6 +961,7 @@ function App(): React.ReactElement {
   const [chat, setChat] = useState<ChatEntry[]>([])
   const [sessionBusy, setSessionBusy] = useState<Record<string, boolean>>({})
   const [sessionAnswered, setSessionAnswered] = useState<Record<string, boolean>>({})
+  const [sessionThoughts, setSessionThoughts] = useState<Record<string, string>>({})
   const [sessionProject, setSessionProject] = useState<Record<string, string>>({})
   const [theme, setThemeState] = useState<ThemeMode>(
     () => (localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light')
@@ -1331,6 +1364,12 @@ function App(): React.ReactElement {
           setSessionAnswered((prev) =>
             prev[sid] === false ? prev : { ...prev, [sid]: false }
           )
+          setSessionThoughts((prev) => {
+            if (!(sid in prev)) return prev
+            const next = { ...prev }
+            delete next[sid]
+            return next
+          })
           busyBySessionRef.current[sid] = true
         } else {
           setSessionAnswered((prev) =>
@@ -1342,6 +1381,20 @@ function App(): React.ReactElement {
           waiter?.()
           drainRef.current(sid)
         }
+        return
+      }
+      if (event.type === 'reasoning') {
+        const sid = event.sessionId
+        if (!sid || sid !== activeIdRef.current) return
+        setSessionThoughts((prev) => {
+          if (!event.text) {
+            if (!(sid in prev)) return prev
+            const next = { ...prev }
+            delete next[sid]
+            return next
+          }
+          return prev[sid] === event.text ? prev : { ...prev, [sid]: event.text }
+        })
         return
       }
       if (event.type === 'title') {
@@ -2894,7 +2947,12 @@ function App(): React.ReactElement {
                 </div>
               )
             })}
-            {activeBusy && <TypingIndicator c={c} />}
+            {activeBusy && (
+              <TypingIndicator
+                c={c}
+                thought={activeId ? sessionThoughts[activeId] : undefined}
+              />
+            )}
             <style>{typingKeyframes}</style>
             <div ref={chatEndRef} />
           </div>

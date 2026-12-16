@@ -102,6 +102,8 @@ export type SessionEvent =
   | { type: 'fallback'; sessionId: string; from: string; to: string }
   | { type: 'fallback-exhausted'; sessionId: string; error: string }
   | { type: 'error'; sessionId: string; error: string }
+  /** Промежуточные размышления модели. text — полный накопленный текст. */
+  | { type: 'reasoning'; sessionId: string; text: string }
 
 export type ProviderId =
   | 'groq'

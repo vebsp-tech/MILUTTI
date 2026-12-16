@@ -1284,11 +1284,32 @@ export class OpencodeEngine implements EngineLike {
         return
       }
       case 'session.execution.started': {
-        this.lastErrorSignature.delete((data.sessionID as string) ?? '')
+        const sessionId = (data.sessionID as string) ?? ''
+        this.lastErrorSignature.delete(sessionId)
+        // Новый заход = новые размышления: сбрасываем накопленный текст.
+        if (sessionId) this.emit({ type: 'reasoning', sessionId, text: '' })
         this.emit({
           type: 'status',
-          sessionId: (data.sessionID as string) ?? '',
+          sessionId,
           busy: true,
+        })
+        return
+      }
+      case 'message.part.updated': {
+        // opencode отдаёт reasoning как часть сообщения, а не как text.delta.
+        const props = (
+          ev as {
+            properties?: {
+              part?: { type?: string; text?: string; sessionID?: string }
+            }
+          }
+        ).properties
+        const part = props?.part
+        if (part?.type !== 'reasoning' || !part.sessionID) return
+        this.emit({
+          type: 'reasoning',
+          sessionId: part.sessionID,
+          text: typeof part.text === 'string' ? part.text : '',
         })
         return
       }
