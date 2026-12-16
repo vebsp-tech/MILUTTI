@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   IPC_API_KEY,
   DEFAULT_SETTINGS,
@@ -107,7 +107,7 @@ function App(): React.ReactElement {
   >(null)
   const [view, setView] = useState<'chat' | 'settings' | 'browser'>('chat')
   const [browserUrl, setBrowserUrl] = useState('')
-  const [browserTitle, setBrowserTitle] = useState('Р‘СЂР°СѓР·РµСЂ')
+  const [browserTitle, setBrowserTitle] = useState('Браузер')
   const [browserLoading, setBrowserLoading] = useState(false)
   const [browserCanBack, setBrowserCanBack] = useState(false)
   const [browserCanForward, setBrowserCanForward] = useState(false)
@@ -152,7 +152,7 @@ function App(): React.ReactElement {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const pendingRef = useRef<PendingItem[]>([])
   const sendingRef = useRef(false)
-  /** Р—Р°РЅСЏС‚РѕСЃС‚СЊ РїРѕ СЃРµСЃСЃРёСЏРј: РѕС‚РІРµС‚ РІ РѕРґРЅРѕРј С‡Р°С‚Рµ РЅРµ Р±Р»РѕРєРёСЂСѓРµС‚ РѕСЃС‚Р°Р»СЊРЅС‹Рµ. */
+  /** Занятость по сессиям: ответ в одном чате не блокирует остальные. */
   const busyBySessionRef = useRef<Record<string, boolean>>({})
   const drainRef = useRef<(sessionId?: string) => void>(() => {})
   const idleWaitersRef = useRef<Map<string, () => void>>(new Map())
@@ -219,7 +219,7 @@ function App(): React.ReactElement {
     window.addEventListener('pointerup', onUp)
   }
 
-  // Р›РµРІС‹Р№ РєСЂР°Р№ РїСЂР°РІРѕР№ РїР°РЅРµР»Рё: С‚СЏРЅРµРј РІР»РµРІРѕ вЂ” РїР°РЅРµР»СЊ С€РёСЂРµ.
+  // Левый край правой панели: тянем влево — панель шире.
   const startBrowserResize = (e: React.PointerEvent<HTMLDivElement>): void => {
     e.preventDefault()
     const startX = e.clientX
@@ -319,7 +319,7 @@ function App(): React.ReactElement {
         appendSystemNotice(
           setChat,
           'histerr',
-          `РќРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РіСЂСѓР·РёС‚СЊ РёСЃС‚РѕСЂРёСЋ: ${
+          `Не удалось загрузить историю: ${
             err instanceof Error ? err.message : String(err)
           }`
         )
@@ -363,7 +363,7 @@ function App(): React.ReactElement {
       if (list.length > 0) {
         await selectChatRef.current?.(list[0].id)
       } else {
-        const info = await api.sessionCreate(`РќРѕРІС‹Р№ С‡Р°С‚ ${new Date().toLocaleTimeString()}`, p?.path)
+        const info = await api.sessionCreate(`Новый чат ${new Date().toLocaleTimeString()}`, p?.path)
         setSessions([info])
         setSessionProject((prev) => (p && prev[info.id] !== p.id ? { ...prev, [info.id]: p.id } : prev))
         setActiveId(info.id)
@@ -383,11 +383,11 @@ function App(): React.ReactElement {
         setEngine(started)
         setStatus(
           started.state === 'running'
-            ? `Р”РІРёР¶РѕРє Р·Р°РїСѓС‰РµРЅ (РїРѕСЂС‚ ${started.port ?? '?'})`
-            : 'Р”РІРёР¶РѕРє Р·Р°РїСѓСЃРєР°РµС‚СЃСЏвЂ¦'
+            ? `Движок запущен (порт ${started.port ?? '?'})`
+            : 'Движок запускается…'
         )
       } else {
-        setStatus(`Р”РІРёР¶РѕРє Р·Р°РїСѓС‰РµРЅ (РїРѕСЂС‚ ${st.port ?? '?'})`)
+        setStatus(`Движок запущен (порт ${st.port ?? '?'})`)
       }
       let saved: AppSettings | null = null
       try {
@@ -484,7 +484,7 @@ function App(): React.ReactElement {
         return
       }
       if (event.type === 'message') {
-        // РЎРѕРѕР±С‰РµРЅРёСЏ С„РѕРЅРѕРІС‹С… СЃРµСЃСЃРёР№ РЅРµ РґРѕР»Р¶РЅС‹ РїРѕРїР°РґР°С‚СЊ РІ Р°РєС‚РёРІРЅС‹Р№ С‡Р°С‚.
+        // Сообщения фоновых сессий не должны попадать в активный чат.
         if (event.sessionId !== activeIdRef.current) return
         setChat((prev) => {
           const entry: ChatEntry = {
@@ -597,7 +597,7 @@ function App(): React.ReactElement {
         appendSystemNotice(
           setChat,
           'fb',
-          `РџСЂРѕРІР°Р№РґРµСЂ РЅРµРґРѕСЃС‚СѓРїРµРЅ вЂ” РїРµСЂРµРєР»СЋС‡Р°СЋСЃСЊ РЅР° ${modelShortLabel(event.to)} (${event.to}).`
+          `Провайдер недоступен — переключаюсь на ${modelShortLabel(event.to)} (${event.to}).`
         )
       } else if (event.type === 'fallback-exhausted') {
         const failedSid = event.sessionId
@@ -655,7 +655,7 @@ function App(): React.ReactElement {
   const handleChatScroll = (): void => {
     const el = chatScrollRef.current
     if (!el) return
-    // РќРµ РґС‘СЂРіР°РµРј Р»РµРЅС‚Сѓ, РµСЃР»Рё РїРѕР»СЊР·РѕРІР°С‚РµР»СЊ СѓС€С‘Р» РѕС‚ РЅРёР·Р° С‡РёС‚Р°С‚СЊ С‚РµРєСЃС‚.
+    // Не дёргаем ленту, если пользователь ушёл от низа читать текст.
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
     autoScrollRef.current = atBottom
     if (atBottom === showJumpButton) setShowJumpButton(!atBottom)
@@ -677,7 +677,7 @@ function App(): React.ReactElement {
 
   const openInBrowser = (url: string): void => {
     setAddressDraft(url)
-    setBrowserTitle('Р‘СЂР°СѓР·РµСЂ')
+    setBrowserTitle('Браузер')
     setView('browser')
     void api.browserNavigate(url)
   }
@@ -688,7 +688,7 @@ function App(): React.ReactElement {
         if (event.type !== 'state') return
         const s = event.state
         setBrowserUrl(s.url)
-        setBrowserTitle(s.title || 'Р‘СЂР°СѓР·РµСЂ')
+        setBrowserTitle(s.title || 'Браузер')
         setBrowserLoading(s.loading)
         setBrowserCanBack(s.canBack)
         setBrowserCanForward(s.canForward)
@@ -725,7 +725,7 @@ function App(): React.ReactElement {
         setSettings(s)
         setSettingsDraft(s)
       } catch {
-        setSettingsNotice({ kind: 'err', text: 'РќРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РіСЂСѓР·РёС‚СЊ РЅР°СЃС‚СЂРѕР№РєРё' })
+        setSettingsNotice({ kind: 'err', text: 'Не удалось загрузить настройки' })
       } finally {
         setSettingsLoaded(true)
       }
@@ -745,24 +745,24 @@ function App(): React.ReactElement {
         setSettingsNotice({
           kind: 'ok',
           text: res.engineRestarted
-            ? `РЎРѕС…СЂР°РЅРµРЅРѕ. Р”РІРёР¶РѕРє РїРµСЂРµР·Р°РїСѓС‰РµРЅ СЃ РјРѕРґРµР»СЊСЋ ${modelLabel}.`
-            : 'РЎРѕС…СЂР°РЅРµРЅРѕ. Р”РІРёР¶РѕРє РїРѕРґС…РІР°С‚РёС‚ РЅР°СЃС‚СЂРѕР№РєРё РїСЂРё СЃР»РµРґСѓСЋС‰РµРј Р·Р°РїСѓСЃРєРµ.'
+            ? `Сохранено. Движок перезапущен с моделью ${modelLabel}.`
+            : 'Сохранено. Движок подхватит настройки при следующем запуске.'
         })
         const st = await api.engineStatus()
         setEngine(st)
         setStatus(
-          st.state === 'running' ? `Р”РІРёР¶РѕРє Р·Р°РїСѓС‰РµРЅ (РїРѕСЂС‚ ${st.port ?? '?'})` : 'Р”РІРёР¶РѕРє РѕСЃС‚Р°РЅРѕРІР»РµРЅ'
+          st.state === 'running' ? `Движок запущен (порт ${st.port ?? '?'})` : 'Движок остановлен'
         )
       } else {
         setSettingsNotice({
           kind: 'err',
-          text: `РћС€РёР±РєР° СЃРѕС…СЂР°РЅРµРЅРёСЏ: ${res.error ?? 'РЅРµРёР·РІРµСЃС‚РЅРѕ'}`
+          text: `Ошибка сохранения: ${res.error ?? 'неизвестно'}`
         })
       }
     } catch (err) {
       setSettingsNotice({
         kind: 'err',
-        text: `РћС€РёР±РєР° СЃРѕС…СЂР°РЅРµРЅРёСЏ: ${err instanceof Error ? err.message : String(err)}`
+        text: `Ошибка сохранения: ${err instanceof Error ? err.message : String(err)}`
       })
     } finally {
       setSettingsBusy(false)
@@ -791,7 +791,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'pswkey',
-        `Р”Р»СЏ РїСЂРѕРІР°Р№РґРµСЂР° В«${meta.label}В» РЅСѓР¶РµРЅ СЃРІРѕР№ API-РєР»СЋС‡, Р° СЃРѕС…СЂР°РЅС‘РЅРЅС‹Р№ РєР»СЋС‡ РѕС‚РЅРѕСЃРёС‚СЃСЏ Рє В«${PROVIDER_INFO[settings.provider].label}В». РћС‚РєСЂРѕР№С‚Рµ РќР°СЃС‚СЂРѕР№РєРё (С€РµСЃС‚РµСЂС‘РЅРєР° РІРЅРёР·Сѓ СЃР»РµРІР°), РІС‹Р±РµСЂРёС‚Рµ РїСЂРѕРІР°Р№РґРµСЂР° Рё РІРІРµРґРёС‚Рµ РµРіРѕ РєР»СЋС‡ вЂ” РїРѕСЃР»Рµ СЃРѕС…СЂР°РЅРµРЅРёСЏ РѕРЅ РїРµСЂРµРєР»СЋС‡РёС‚СЃСЏ Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРё.`
+        `Для провайдера «${meta.label}» нужен свой API-ключ, а сохранённый ключ относится к «${PROVIDER_INFO[settings.provider].label}». Откройте Настройки (шестерёнка внизу слева), выберите провайдера и введите его ключ — после сохранения он переключится автоматически.`
       )
       return
     }
@@ -828,7 +828,7 @@ function App(): React.ReactElement {
         appendSystemNotice(
           setChat,
           'pswerr',
-          `РќРµ СѓРґР°Р»РѕСЃСЊ СЃРјРµРЅРёС‚СЊ РїСЂРѕРІР°Р№РґРµСЂР°: ${res.error ?? 'РЅРµРёР·РІРµСЃС‚РЅРѕ'}`
+          `Не удалось сменить провайдера: ${res.error ?? 'неизвестно'}`
         )
       }
     } catch (err) {
@@ -837,7 +837,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'pswerr',
-        `РќРµ СѓРґР°Р»РѕСЃСЊ СЃРјРµРЅРёС‚СЊ РїСЂРѕРІР°Р№РґРµСЂР°: ${err instanceof Error ? err.message : String(err)}`
+        `Не удалось сменить провайдера: ${err instanceof Error ? err.message : String(err)}`
       )
     } finally {
       setProviderSwitching(false)
@@ -923,7 +923,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'toggleerr',
-        `РќРµ СѓРґР°Р»РѕСЃСЊ РїРµСЂРµРєР»СЋС‡РёС‚СЊ: ${res.error ?? 'РЅРµРёР·РІРµСЃС‚РЅРѕ'}`
+        `Не удалось переключить: ${res.error ?? 'неизвестно'}`
       )
       return false
     } catch (err) {
@@ -934,7 +934,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'toggleerr',
-        `РќРµ СѓРґР°Р»РѕСЃСЊ РїРµСЂРµРєР»СЋС‡РёС‚СЊ: ${err instanceof Error ? err.message : String(err)}`
+        `Не удалось переключить: ${err instanceof Error ? err.message : String(err)}`
       )
       return false
     } finally {
@@ -948,7 +948,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'togglekey',
-        'В«РџР»Р°С‚РЅРѕВ» СЂР°Р±РѕС‚Р°РµС‚ С‡РµСЂРµР· РїР»Р°С‚РЅРѕРіРѕ РїСЂРѕРІР°Р№РґРµСЂР° Milutti. Р”РѕР±Р°РІСЊС‚Рµ РєР»СЋС‡ PROXYAPI_API_KEY РІ РќР°СЃС‚СЂРѕР№РєР°С… (С€РµСЃС‚РµСЂС‘РЅРєР° РІРЅРёР·Сѓ СЃР»РµРІР°), С‡С‚РѕР±С‹ РІРєР»СЋС‡РёС‚СЊ.'
+        '«Платно» работает через платного провайдера Milutti. Добавьте ключ PROXYAPI_API_KEY в Настройках (шестерёнка внизу слева), чтобы включить.'
       )
       return
     }
@@ -976,10 +976,10 @@ function App(): React.ReactElement {
   }
 
   const createSession = async (): Promise<void> => {
-    const info = await api.sessionCreate(`РќРѕРІС‹Р№ С‡Р°С‚ ${new Date().toLocaleTimeString()}`, activeProject?.path)
+    const info = await api.sessionCreate(`Новый чат ${new Date().toLocaleTimeString()}`, activeProject?.path)
     await refreshSessions()
-    // РЎРїРёСЃРѕРє СЃРµСЃСЃРёР№ С„РёР»СЊС‚СЂСѓРµС‚СЃСЏ РїРѕ РєР°С‚Р°Р»РѕРіСѓ вЂ” СЃС‚СЂР°С…РѕРІРєР°, С‡С‚Рѕ РЅРѕРІС‹Р№ С‡Р°С‚
-    // РІСЃС‘ СЂР°РІРЅРѕ РїРѕСЏРІРёС‚СЃСЏ РІ СЃР°Р№РґР±Р°СЂРµ РґР°Р¶Рµ РїСЂРё РіРѕРЅРєРµ СЃ РѕР±РЅРѕРІР»РµРЅРёРµРј СЃРїРёСЃРєР°.
+    // Список сессий фильтруется по каталогу — страховка, что новый чат
+    // всё равно появится в сайдбаре даже при гонке с обновлением списка.
     setSessions((prev) =>
       prev.some((s) => s.id === info.id) ? prev : [info, ...prev]
     )
@@ -1017,8 +1017,8 @@ function App(): React.ReactElement {
   }
 
   const deleteChat = async (id: string): Promise<void> => {
-    const title = sessions.find((s) => s.id === id)?.title ?? 'С‡Р°С‚'
-    const ok = confirm(`РЈРґР°Р»РёС‚СЊ С‡Р°С‚ В«${title}В»? Р­С‚Рѕ РґРµР№СЃС‚РІРёРµ РЅРµРѕР±СЂР°С‚РёРјРѕ.`)
+    const title = sessions.find((s) => s.id === id)?.title ?? 'чат'
+    const ok = confirm(`Удалить чат «${title}»? Это действие необратимо.`)
     if (!ok) return
     try {
       await api.sessionDelete(id)
@@ -1031,7 +1031,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'delerr',
-        `РќРµ СѓРґР°Р»РѕСЃСЊ СѓРґР°Р»РёС‚СЊ С‡Р°С‚: ${
+        `Не удалось удалить чат: ${
           err instanceof Error ? err.message : String(err)
         }`
       )
@@ -1110,7 +1110,7 @@ function App(): React.ReactElement {
     if (!list || list.length === 0) return
     for (const f of Array.from(list)) {
       if (f.size > 10 * 1024 * 1024) {
-        setStatus(`Р¤Р°Р№Р» В«${f.name}В» РїСЂРѕРїСѓС‰РµРЅ: Р±РѕР»СЊС€Рµ 10 РњР‘`)
+        setStatus(`Файл «${f.name}» пропущен: больше 10 МБ`)
         continue
       }
       const uri = await new Promise<string>((resolve, reject) => {
@@ -1159,7 +1159,7 @@ function App(): React.ReactElement {
     files: SessionAttachment[],
     localKey: string
   ): Promise<void> => {
-    // РџРѕРјРµС‡РµРЅРЅРѕРµ РєР°Рє В«РІ РѕС‡РµСЂРµРґРёВ» СЃРѕРѕР±С‰РµРЅРёРµ СѓР¶Рµ РїРѕРєР°Р·Р°РЅРѕ вЂ” РїСЂРѕСЃС‚Рѕ СЃРЅРёРјР°РµРј РјРµС‚РєСѓ.
+    // Помеченное как «в очереди» сообщение уже показано — просто снимаем метку.
     setChat((prev) => prev.map((e) => (e.key === localKey ? { ...e, queued: false } : e)))
     busyBySessionRef.current[sessionId] = true
     setSessionBusy((prev) => ({ ...prev, [sessionId]: true }))
@@ -1172,7 +1172,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'err',
-        `РћС€РёР±РєР° РѕС‚РїСЂР°РІРєРё: ${err instanceof Error ? err.message : String(err)}`
+        `Ошибка отправки: ${err instanceof Error ? err.message : String(err)}`
       )
       delete busyBySessionRef.current[sessionId]
       setSessionBusy((prev) => {
@@ -1197,7 +1197,7 @@ function App(): React.ReactElement {
     if (!content.trim() && files.length === 0) return
     const key = makeLocalKey()
     if (busyBySessionRef.current[activeId]) {
-      // #6: СЃРѕРѕР±С‰РµРЅРёРµ РѕСЃС‚Р°С‘С‚СЃСЏ РІРёРґРёРјС‹Рј РІ Р»РµРЅС‚Рµ СЃ РїРѕРјРµС‚РєРѕР№ В«РІ РѕС‡РµСЂРµРґРёВ».
+      // #6: сообщение остаётся видимым в ленте с пометкой «в очереди».
       pendingRef.current = [
         ...pendingRef.current,
         { sessionId: activeId, content, files, localKey: key }
@@ -1244,7 +1244,7 @@ function App(): React.ReactElement {
       await sendMessage(next.sessionId, next.content, next.files, next.localKey)
     } finally {
       sendingRef.current = false
-      // РћС‡РµСЂРµРґСЊ РґСЂСѓРіРѕР№ СЃРµСЃСЃРёРё, РєРѕС‚РѕСЂР°СЏ СѓР¶Рµ СЃРІРѕР±РѕРґРЅР°, РјРѕР¶РµС‚ РёРґС‚Рё РїР°СЂР°Р»Р»РµР»СЊРЅРѕ.
+      // Очередь другой сессии, которая уже свободна, может идти параллельно.
       const nextIdle = pendingRef.current.find((p) => !busyBySessionRef.current[p.sessionId])
       if (nextIdle) queueMicrotask(() => drainRef.current(nextIdle.sessionId))
     }
@@ -1267,8 +1267,8 @@ function App(): React.ReactElement {
     })
   }
 
-  // Р”РѕРїРѕР»РЅРµРЅРёРµ Рє С‚РµРєСѓС‰РµРјСѓ РІРѕРїСЂРѕСЃСѓ: РїСЂРµСЂС‹РІР°РµРј РіРµРЅРµСЂР°С†РёСЋ Рё СЃСЂР°Р·Сѓ РѕС‚РїСЂР°РІР»СЏРµРј
-  // РЅРѕРІС‹Р№ С‚РµРєСЃС‚ вЂ” РјРѕРґРµР»СЊ РІРёРґРёС‚ Рё РїРµСЂРІС‹Р№ РІРѕРїСЂРѕСЃ, Рё СѓС‚РѕС‡РЅРµРЅРёРµ РІ РёСЃС‚РѕСЂРёРё.
+  // Дополнение к текущему вопросу: прерываем генерацию и сразу отправляем
+  // новый текст — модель видит и первый вопрос, и уточнение в истории.
   const interruptAndSend = async (): Promise<void> => {
     if (!activeId) return
     const content = draft
@@ -1281,7 +1281,7 @@ function App(): React.ReactElement {
     try {
       await api.sessionInterrupt(sid)
     } catch {
-      /* СЃРµСЃСЃРёСЏ СѓР¶Рµ Р·Р°РІРµСЂС€РёР»Р°СЃСЊ */
+      /* сессия уже завершилась */
     }
     await waitForIdle(sid)
     await sendMessage(sid, content, files, key)
@@ -1310,7 +1310,7 @@ function App(): React.ReactElement {
       const res = await api.speechTranscribe({ data: buf, mime: blob.type || 'audio/webm' })
       const text = res.text
       if (!text) {
-        appendSystemNotice(setChat, 'mic', 'Р РµС‡СЊ РЅРµ СЂР°СЃРїРѕР·РЅР°РЅР° вЂ” РїРѕРїСЂРѕР±СѓР№С‚Рµ РµС‰С‘ СЂР°Р·.')
+        appendSystemNotice(setChat, 'mic', 'Речь не распознана — попробуйте ещё раз.')
         return
       }
       setDraft((prev) => (prev ? `${prev} ${text}` : text))
@@ -1319,7 +1319,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'mic',
-        `Р“РѕР»РѕСЃРѕРІРѕР№ РІРІРѕРґ: ${err instanceof Error ? err.message : String(err)}`
+        `Голосовой ввод: ${err instanceof Error ? err.message : String(err)}`
       )
     } finally {
       setMicState('idle')
@@ -1334,7 +1334,7 @@ function App(): React.ReactElement {
     }
     if (micState !== 'idle') return
     if (!window.navigator.mediaDevices?.getUserMedia) {
-      appendSystemNotice(setChat, 'mic', 'РњРёРєСЂРѕС„РѕРЅ РЅРµРґРѕСЃС‚СѓРїРµРЅ РІ СЌС‚РѕРј РѕРєСЂСѓР¶РµРЅРёРё.')
+      appendSystemNotice(setChat, 'mic', 'Микрофон недоступен в этом окружении.')
       return
     }
     try {
@@ -1355,7 +1355,7 @@ function App(): React.ReactElement {
       rec.onerror = (): void => {
         stopMic()
         setMicState('idle')
-        appendSystemNotice(setChat, 'mic', 'РћС€РёР±РєР° Р·Р°РїРёСЃРё СЃ РјРёРєСЂРѕС„РѕРЅР°.')
+        appendSystemNotice(setChat, 'mic', 'Ошибка записи с микрофона.')
       }
       micRecorderRef.current = rec
       rec.start()
@@ -1366,7 +1366,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'mic',
-        `РќРµ СѓРґР°Р»РѕСЃСЊ РїРѕР»СѓС‡РёС‚СЊ РґРѕСЃС‚СѓРї Рє РјРёРєСЂРѕС„РѕРЅСѓ: ${err instanceof Error ? err.message : String(err)}`
+        `Не удалось получить доступ к микрофону: ${err instanceof Error ? err.message : String(err)}`
       )
     }
   }
@@ -1382,13 +1382,13 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'mdlerr',
-        `РќРµ СѓРґР°Р»РѕСЃСЊ СЃРјРµРЅРёС‚СЊ РјРѕРґРµР»СЊ: ${err instanceof Error ? err.message : String(err)}`
+        `Не удалось сменить модель: ${err instanceof Error ? err.message : String(err)}`
       )
     }
   }
 
   const running = engine?.state === 'running'
-  // Р—Р°РЅСЏС‚РѕСЃС‚СЊ Р°РєС‚РёРІРЅРѕР№ СЃРµСЃСЃРёРё вЂ” РѕСЃС‚Р°Р»СЊРЅС‹Рµ С‡Р°С‚С‹ РїСЂРѕРґРѕР»Р¶Р°СЋС‚ СЂР°Р±РѕС‚Р°С‚СЊ.
+  // Занятость активной сессии — остальные чаты продолжают работать.
   const activeBusy = activeId ? sessionBusy[activeId] === true : false
 
   const browserNavBtn: CSSProperties = {
@@ -1406,11 +1406,11 @@ function App(): React.ReactElement {
     flexShrink: 0
   }
   const stateLabels: Record<string, string> = {
-    stopped: 'Р”РІРёР¶РѕРє РѕСЃС‚Р°РЅРѕРІР»РµРЅ',
-    starting: 'Р”РІРёР¶РѕРє Р·Р°РїСѓСЃРєР°РµС‚СЃСЏвЂ¦',
-    running: 'Р”РІРёР¶РѕРє Р·Р°РїСѓС‰РµРЅ',
-    stopping: 'Р”РІРёР¶РѕРє РѕСЃС‚Р°РЅР°РІР»РёРІР°РµС‚СЃСЏвЂ¦',
-    error: 'РћС€РёР±РєР° РґРІРёР¶РєР°'
+    stopped: 'Движок остановлен',
+    starting: 'Движок запускается…',
+    running: 'Движок запущен',
+    stopping: 'Движок останавливается…',
+    error: 'Ошибка движка'
   }
   const activeSession = sessions.find((s) => s.id === activeId) ?? null
   const activeModel = sessionModels[activeId ?? ''] ?? activeSession?.model ?? settings.model
@@ -1437,10 +1437,10 @@ function App(): React.ReactElement {
     headerModelOptions.unshift(activeModel)
   }
   const engineStatusText = running
-    ? `Р”РІРёР¶РѕРє Р·Р°РїСѓС‰РµРЅ В· РїРѕСЂС‚ ${engine?.port ?? '?'}`
+    ? `Движок запущен · порт ${engine?.port ?? '?'}`
     : engine
-      ? stateLabels[engine.state] ?? `РЎРѕСЃС‚РѕСЏРЅРёРµ: ${engine.state}`
-      : 'Р”РІРёР¶РѕРє РЅРµ Р·Р°РїСѓС‰РµРЅ'
+      ? stateLabels[engine.state] ?? `Состояние: ${engine.state}`
+      : 'Движок не запущен'
 
   return (
     <div style={{ display: 'flex', height: '100vh', background: c.bg, color: c.text, fontFamily: 'system-ui, sans-serif', overflow: 'hidden' }}>
@@ -1458,7 +1458,7 @@ function App(): React.ReactElement {
         <div style={{ padding: '16px 16px 10px', display: 'flex', alignItems: 'center', gap: 10 }}>
           <img src={logoUrl} alt="MILUTTI" height={18} style={{ display: 'block', flexShrink: 0, width: 'auto' }} />
           <span style={{ fontSize: 18, fontWeight: 700, lineHeight: 1 }}>
-            MILUTTI<span style={{ fontSize: 10, verticalAlign: 'super' }}>В®</span>
+            MILUTTI<span style={{ fontSize: 10, verticalAlign: 'super' }}>®</span>
           </span>
         </div>
 
@@ -1472,7 +1472,7 @@ function App(): React.ReactElement {
           <span style={{ color: c.textSecondary, display: 'flex' }}>
             <IconPencil />
           </span>
-          РќРѕРІС‹Р№ С‡Р°С‚
+          Новый чат
         </button>
 
         <div
@@ -1487,12 +1487,12 @@ function App(): React.ReactElement {
             color: c.textSecondary
           }}
         >
-          РџР РћР•РљРўР«
+          ПРОЕКТЫ
           <button
             onClick={() => {
               void addProject()
             }}
-            title="Р”РѕР±Р°РІРёС‚СЊ РїР°РїРєСѓ РїСЂРѕРµРєС‚Р°"
+            title="Добавить папку проекта"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -1513,7 +1513,7 @@ function App(): React.ReactElement {
         <div>
           {projects.length === 0 && (
             <div style={{ padding: '2px 16px 6px', fontSize: 12.5, color: c.textSecondary }}>
-              РџР°РїРѕРє РµС‰С‘ РЅРµС‚ вЂ” РґРѕР±Р°РІСЊС‚Рµ С‡РµСЂРµР· В«+В»
+              Папок ещё нет — добавьте через «+»
             </div>
           )}
           {projects.map((p) => {
@@ -1568,7 +1568,7 @@ function App(): React.ReactElement {
                   onClick={() => {
                     void renameProject(p)
                   }}
-                  title="РџРµСЂРµРёРјРµРЅРѕРІР°С‚СЊ РїСЂРѕРµРєС‚"
+                  title="Переименовать проект"
                   style={{
                     border: 'none',
                     background: 'transparent',
@@ -1585,7 +1585,7 @@ function App(): React.ReactElement {
                   onClick={() => {
                     void removeProject(p.id)
                   }}
-                  title="РЈР±СЂР°С‚СЊ РїСЂРѕРµРєС‚ РёР· СЃРїРёСЃРєР°"
+                  title="Убрать проект из списка"
                   style={{
                     border: 'none',
                     background: 'transparent',
@@ -1596,7 +1596,7 @@ function App(): React.ReactElement {
                     flexShrink: 0
                   }}
                 >
-                  Г—
+                  ×
                 </button>
               </div>
             )
@@ -1615,13 +1615,13 @@ function App(): React.ReactElement {
             color: c.textSecondary
           }}
         >
-          Р§РђРўР«{activeProject ? ` В· ${activeProject.name}` : ''}
+          ЧАТЫ{activeProject ? ` · ${activeProject.name}` : ''}
           <button
             onClick={() => {
               void createSession()
             }}
             disabled={!running}
-            title="РќРѕРІС‹Р№ С‡Р°С‚"
+            title="Новый чат"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -1642,7 +1642,7 @@ function App(): React.ReactElement {
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {sessions.length === 0 && (
             <div style={{ padding: '6px 16px', fontSize: 12.5, color: c.textSecondary }}>
-              {running ? 'Р§Р°С‚РѕРІ РїРѕРєР° РЅРµС‚' : 'Р”РІРёР¶РѕРє Р·Р°РїСѓСЃРєР°РµС‚СЃСЏвЂ¦'}
+              {running ? 'Чатов пока нет' : 'Движок запускается…'}
             </div>
           )}
           {sessions.map((s) => {
@@ -1705,7 +1705,7 @@ function App(): React.ReactElement {
                   onClick={() => {
                     void renameChat(s.id, s.title)
                   }}
-                  title="РџРµСЂРµРёРјРµРЅРѕРІР°С‚СЊ С‡Р°С‚"
+                  title="Переименовать чат"
                   style={{
                     border: 'none',
                     background: 'transparent',
@@ -1722,7 +1722,7 @@ function App(): React.ReactElement {
                   onClick={() => {
                     void deleteChat(s.id)
                   }}
-                  title="РЈРґР°Р»РёС‚СЊ С‡Р°С‚"
+                  title="Удалить чат"
                   style={{
                     border: 'none',
                     background: 'transparent',
@@ -1733,7 +1733,7 @@ function App(): React.ReactElement {
                     flexShrink: 0
                   }}
                 >
-                  Г—
+                  ×
                 </button>
               </div>
             )
@@ -1757,17 +1757,17 @@ function App(): React.ReactElement {
                 flexShrink: 0
               }}
             >
-              РЎ
+              С
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 600 }}>Р›РѕРєР°Р»СЊРЅС‹Р№ РґРІРёР¶РѕРє</span>
+              <span style={{ fontSize: 12.5, fontWeight: 600 }}>Локальный движок</span>
               <span style={{ fontSize: 11, color: c.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {status || engineStatusText}
               </span>
             </div>
             <button
               onClick={() => setView(view === 'browser' ? 'chat' : 'browser')}
-              title="Р’СЃС‚СЂРѕРµРЅРЅС‹Р№ Р±СЂР°СѓР·РµСЂ"
+              title="Встроенный браузер"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -1786,7 +1786,7 @@ function App(): React.ReactElement {
             </button>
             <button
               onClick={() => setView(view === 'settings' ? 'chat' : 'settings')}
-              title="РќР°СЃС‚СЂРѕР№РєРё"
+              title="Настройки"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -1808,7 +1808,7 @@ function App(): React.ReactElement {
         <div
           role="separator"
           aria-orientation="vertical"
-          title="РџРѕС‚СЏРЅРёС‚Рµ, С‡С‚РѕР±С‹ РёР·РјРµРЅРёС‚СЊ С€РёСЂРёРЅСѓ РїР°РЅРµР»Рё"
+          title="Потяните, чтобы изменить ширину панели"
           onPointerDown={startSidebarResize}
           style={{
             position: 'absolute',
@@ -1869,7 +1869,7 @@ function App(): React.ReactElement {
           }}
         >
           <span style={{ fontSize: 15, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {activeSession?.title ?? 'РќРѕРІС‹Р№ С‡Р°С‚'}
+            {activeSession?.title ?? 'Новый чат'}
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             <div
@@ -1942,7 +1942,7 @@ function App(): React.ReactElement {
                 void changeProvider(e.target.value as ProviderId)
               }}
               disabled={providerSwitching}
-              title="РџСЂРѕРІР°Р№РґРµСЂ LLM"
+              title="Провайдер LLM"
               style={{
                 border: `1px solid ${c.border}`,
                 borderRadius: 8,
@@ -1969,7 +1969,7 @@ function App(): React.ReactElement {
                 void changeSessionModel(e.target.value)
               }}
               disabled={!activeId || providerSwitching}
-              title="РњРѕРґРµР»СЊ СЌС‚РѕРіРѕ С‡Р°С‚Р°"
+              title="Модель этого чата"
               style={{
                 border: `1px solid ${c.border}`,
                 borderRadius: 8,
@@ -1990,7 +1990,7 @@ function App(): React.ReactElement {
             </select>
             <button
               onClick={() => applyTheme(theme === 'dark' ? 'light' : 'dark', true)}
-              title={theme === 'dark' ? 'РЎРІРµС‚Р»Р°СЏ С‚РµРјР°' : 'РўС‘РјРЅР°СЏ С‚РµРјР°'}
+              title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -2018,9 +2018,9 @@ function App(): React.ReactElement {
           <div style={{ maxWidth: 860, margin: '0 auto', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
             {chat.length === 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', paddingTop: 120, gap: 8 }}>
-                <span style={{ fontSize: 15, fontWeight: 600 }}>{activeSession ? 'РќР°С‡РЅРёС‚Рµ Р±РµСЃРµРґСѓ' : 'Р’С‹Р±РµСЂРёС‚Рµ СЃРµСЃСЃРёСЋ СЃР»РµРІР°'}</span>
+                <span style={{ fontSize: 15, fontWeight: 600 }}>{activeSession ? 'Начните беседу' : 'Выберите сессию слева'}</span>
                 <span style={{ fontSize: 13, color: c.textSecondary }}>
-                  {activeSession ? 'РќР°РїРёС€РёС‚Рµ СЃРѕРѕР±С‰РµРЅРёРµ Р°СЃСЃРёСЃС‚РµРЅС‚Сѓ РЅРёР¶Рµ' : 'РР»Рё СЃРѕР·РґР°Р№С‚Рµ РЅРѕРІСѓСЋ С‡РµСЂРµР· В«РќРѕРІС‹Р№ С‡Р°С‚В»'}
+                  {activeSession ? 'Напишите сообщение ассистенту ниже' : 'Или создайте новую через «Новый чат»'}
                 </span>
               </div>
             )}
@@ -2062,7 +2062,7 @@ function App(): React.ReactElement {
                         {entry.attachments && entry.attachments.length > 0 && (
                           <AttachmentStrip attachments={entry.attachments} c={c} />
                         )}
-                        <RichText text={entry.content || 'вЂ¦'} onOpenUrl={openInBrowser} linkColor={c.accent} />
+                        <RichText text={entry.content || '…'} onOpenUrl={openInBrowser} linkColor={c.accent} />
                       </div>
                       {entry.queued && (
                         <span
@@ -2075,7 +2075,7 @@ function App(): React.ReactElement {
                             marginTop: 4
                           }}
                         >
-                          РІ РѕС‡РµСЂРµРґРё
+                          в очереди
                         </span>
                       )}
                       {timeLine}
@@ -2112,7 +2112,7 @@ function App(): React.ReactElement {
                     if (tc) return <ToolCallChip tool={tc.tool} raw={entry.content} c={c} />
                     return (
                       <RichText
-                        text={entry.content || 'вЂ¦'}
+                        text={entry.content || '…'}
                         onOpenUrl={openInBrowser}
                         linkColor={c.accent}
                         style={{ whiteSpace: 'pre-wrap' }}
@@ -2136,7 +2136,7 @@ function App(): React.ReactElement {
           {showJumpButton && (
             <button
               onClick={scrollToBottom}
-              title="РџРµСЂРµР№С‚Рё Рє РїРѕСЃР»РµРґРЅРµРјСѓ СЃРѕРѕР±С‰РµРЅРёСЋ"
+              title="Перейти к последнему сообщению"
               style={{
                 position: 'absolute',
                 right: 24,
@@ -2152,7 +2152,7 @@ function App(): React.ReactElement {
                 boxShadow: '0 2px 8px rgba(0,0,0,0.18)'
               }}
             >
-              в†“
+              ↓
             </button>
           )}
         </div>
@@ -2205,7 +2205,7 @@ function App(): React.ReactElement {
                   e.preventDefault()
                 }
               }}
-              placeholder={activeId ? 'РЎРѕРѕР±С‰РµРЅРёРµ РґР»СЏ Р°СЃСЃРёСЃС‚РµРЅС‚Р°вЂ¦' : 'РЎРЅР°С‡Р°Р»Р° РІС‹Р±РµСЂРёС‚Рµ РёР»Рё СЃРѕР·РґР°Р№С‚Рµ СЃРµСЃСЃРёСЋ'}
+              placeholder={activeId ? 'Сообщение для ассистента…' : 'Сначала выберите или создайте сессию'}
               disabled={!activeId}
               style={{
                 border: 'none',
@@ -2280,7 +2280,7 @@ function App(): React.ReactElement {
                               whiteSpace: 'nowrap'
                             }}
                           >
-                            {a.name ?? 'С„Р°Р№Р»'}
+                            {a.name ?? 'файл'}
                           </span>
                         </div>
                       )}
@@ -2288,7 +2288,7 @@ function App(): React.ReactElement {
                         onClick={() =>
                           setAttachments((prev) => prev.filter((_, idx) => idx !== i))
                         }
-                        title="РЈР±СЂР°С‚СЊ"
+                        title="Убрать"
                         style={{
                           position: 'absolute',
                           top: -6,
@@ -2305,7 +2305,7 @@ function App(): React.ReactElement {
                           padding: 0
                         }}
                       >
-                        Г—
+                        ×
                       </button>
                     </div>
                   )
@@ -2317,7 +2317,7 @@ function App(): React.ReactElement {
                 <button
                   onClick={() => fileInputRef.current?.click()}
                   disabled={!activeId || activeBusy}
-                  title="РџСЂРёРєСЂРµРїРёС‚СЊ С„Р°Р№Р»"
+                  title="Прикрепить файл"
                   style={{
                     width: 26,
                     height: 26,
@@ -2334,7 +2334,7 @@ function App(): React.ReactElement {
                     cursor: activeId && !activeBusy ? 'pointer' : 'default'
                   }}
                 >
-                  пј‹
+                  ＋
                 </button>
                 <input
                   ref={fileInputRef}
@@ -2354,12 +2354,12 @@ function App(): React.ReactElement {
                   }}
                 >
                   {activeBusy
-                    ? 'РђСЃСЃРёСЃС‚РµРЅС‚ РѕС‚РІРµС‡Р°РµС‚ В· Enter вЂ” РІ РѕС‡РµСЂРµРґСЊ, Ctrl+Enter вЂ” РїСЂРµСЂРІР°С‚СЊ Рё РѕС‚РїСЂР°РІРёС‚СЊ'
+                    ? 'Ассистент отвечает · Enter — в очередь, Ctrl+Enter — прервать и отправить'
                     : micState === 'recording'
-                      ? 'Р“РѕРІРѕСЂРёС‚РµвЂ¦ РЅР°Р¶РјРёС‚Рµ РјРёРєСЂРѕС„РѕРЅ РµС‰С‘ СЂР°Р·, С‡С‚РѕР±С‹ Р·Р°РІРµСЂС€РёС‚СЊ'
+                      ? 'Говорите… нажмите микрофон ещё раз, чтобы завершить'
                       : micState === 'transcribing'
-                        ? 'Р Р°СЃРїРѕР·РЅР°СЋ СЂРµС‡СЊвЂ¦'
-                        : 'Enter вЂ” РѕС‚РїСЂР°РІРёС‚СЊ, Shift+Enter вЂ” РЅРѕРІР°СЏ СЃС‚СЂРѕРєР°'}
+                        ? 'Распознаю речь…'
+                        : 'Enter — отправить, Shift+Enter — новая строка'}
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -2368,7 +2368,7 @@ function App(): React.ReactElement {
                     {(draft.trim() || attachments.length > 0) && (
                       <button
                         onClick={() => void interruptAndSend()}
-                        title="РџСЂРµСЂРІР°С‚СЊ С‚РµРєСѓС‰РёР№ РѕС‚РІРµС‚ Рё РѕС‚РїСЂР°РІРёС‚СЊ СЌС‚РѕС‚ С‚РµРєСЃС‚"
+                        title="Прервать текущий ответ и отправить этот текст"
                         style={{
                           display: 'flex',
                           alignItems: 'center',
@@ -2383,7 +2383,7 @@ function App(): React.ReactElement {
                           cursor: 'pointer'
                         }}
                       >
-                        РџСЂРµСЂРІР°С‚СЊ Рё РѕС‚РїСЂР°РІРёС‚СЊ
+                        Прервать и отправить
                       </button>
                     )}
                     <button
@@ -2403,7 +2403,7 @@ function App(): React.ReactElement {
                       }}
                     >
                       <IconStop />
-                      РЎС‚РѕРї
+                      Стоп
                     </button>
                   </>
                 )}
@@ -2412,10 +2412,10 @@ function App(): React.ReactElement {
                   disabled={!activeId || activeBusy}
                   title={
                     micState === 'recording'
-                      ? 'РћСЃС‚Р°РЅРѕРІРёС‚СЊ Р·Р°РїРёСЃСЊ'
+                      ? 'Остановить запись'
                       : micState === 'transcribing'
-                        ? 'Р Р°СЃРїРѕР·РЅР°СЋ СЂРµС‡СЊвЂ¦'
-                        : 'Р“РѕР»РѕСЃРѕРІРѕР№ РІРІРѕРґ'
+                        ? 'Распознаю речь…'
+                        : 'Голосовой ввод'
                   }
                   style={{
                     width: 34,
@@ -2437,7 +2437,7 @@ function App(): React.ReactElement {
                 <button
                   onClick={() => void send()}
                   disabled={!activeId || (!draft.trim() && attachments.length === 0)}
-                  title={activeBusy ? 'Р”РѕР±Р°РІРёС‚СЊ РІ РѕС‡РµСЂРµРґСЊ' : 'РћС‚РїСЂР°РІРёС‚СЊ'}
+                  title={activeBusy ? 'Добавить в очередь' : 'Отправить'}
                   style={{
                     width: 34,
                     height: 34,
@@ -2486,7 +2486,7 @@ function App(): React.ReactElement {
           <div
             role="separator"
             aria-orientation="vertical"
-            title="РџРѕС‚СЏРЅРёС‚Рµ, С‡С‚РѕР±С‹ РёР·РјРµРЅРёС‚СЊ С€РёСЂРёРЅСѓ Р±СЂР°СѓР·РµСЂР°"
+            title="Потяните, чтобы изменить ширину браузера"
             onPointerDown={startBrowserResize}
             style={{
               position: 'absolute',
@@ -2511,33 +2511,33 @@ function App(): React.ReactElement {
           >
             <button
               onClick={() => setView('chat')}
-              title="Р—Р°РєСЂС‹С‚СЊ Р±СЂР°СѓР·РµСЂ"
+              title="Закрыть браузер"
               style={{ ...browserNavBtn, width: 26, height: 26, fontSize: 18 }}
             >
-              Г—
+              ×
             </button>
             <button
               onClick={() => void api.browserBack()}
               disabled={!browserCanBack}
-              title="РќР°Р·Р°Рґ"
+              title="Назад"
               style={{ ...browserNavBtn, width: 26, height: 26, opacity: browserCanBack ? 1 : 0.4, cursor: browserCanBack ? 'pointer' : 'default' }}
             >
-              вЂ№
+              ‹
             </button>
             <button
               onClick={() => void api.browserForward()}
               disabled={!browserCanForward}
-              title="Р’РїРµСЂС‘Рґ"
+              title="Вперёд"
               style={{ ...browserNavBtn, width: 26, height: 26, opacity: browserCanForward ? 1 : 0.4, cursor: browserCanForward ? 'pointer' : 'default' }}
             >
-              вЂє
+              ›
             </button>
             <button
               onClick={() => void api.browserReload()}
-              title="РћР±РЅРѕРІРёС‚СЊ"
+              title="Обновить"
               style={{ ...browserNavBtn, width: 26, height: 26 }}
             >
-              в†»
+              ↻
             </button>
             <input
               value={addressDraft}
@@ -2554,7 +2554,7 @@ function App(): React.ReactElement {
                   navigateBrowser(addressDraft)
                 }
               }}
-              placeholder="РђРґСЂРµСЃ СЃР°Р№С‚Р°"
+              placeholder="Адрес сайта"
               style={{
                 flex: 1,
                 minWidth: 0,
@@ -2570,10 +2570,10 @@ function App(): React.ReactElement {
             />
             <button
               onClick={() => navigateBrowser(addressDraft)}
-              title="РџРµСЂРµР№С‚Рё"
+              title="Перейти"
               style={{ ...browserNavBtn, width: 26, height: 26 }}
             >
-              в†’
+              →
             </button>
           </div>
           <div ref={browserHostRef} style={{ flex: 1, minHeight: 0, background: c.bg }} />
@@ -2591,7 +2591,7 @@ function App(): React.ReactElement {
                 flexShrink: 0
               }}
             >
-              {browserLoading ? 'Р—Р°РіСЂСѓР·РєР°вЂ¦' : browserTitle}
+              {browserLoading ? 'Загрузка…' : browserTitle}
             </div>
           )}
         </section>
