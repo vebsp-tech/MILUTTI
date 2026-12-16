@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   IPC_API_KEY,
   DEFAULT_SETTINGS,
@@ -19,7 +19,6 @@ import {
   type SessionEvent,
   type SessionInfo,
   type SessionAttachment,
-  type SessionMessage,
   type SettingsSaveResult,
   type UpdateStatus
 } from '@milutti/shared'
@@ -28,7 +27,6 @@ import {
   AnsweredIcon,
   BusyIcon,
   IconArrowUp,
-  IconBack,
   IconChat,
   IconFolder,
   IconGlobe,
@@ -42,6 +40,34 @@ import {
   IconSun
 } from './components/Icons'
 import { RichText } from './components/RichText'
+import { AttachmentStrip, ToolCallChip, TypingIndicator, typingKeyframes } from './components/ChatParts'
+import { SettingsView } from './components/SettingsView'
+import { UpdateBanner } from './components/UpdateBanner'
+import {
+  ACCENT_KEY,
+  BROWSER_MAX,
+  BROWSER_MIN,
+  BROWSER_WIDTH_KEY,
+  SIDEBAR_MAX,
+  SIDEBAR_MIN,
+  SIDEBAR_WIDTH_KEY,
+  THEME_KEY,
+  navItemBase,
+  palettes,
+  type ThemeMode
+} from './lib/theme'
+import { appendSystemNotice, type ChatEntry, type PendingItem } from './lib/chat'
+import {
+  attachmentMime,
+  formatMessageTime,
+  formatRelativeTime,
+  freeOptionStyle,
+  isFreeModel,
+  isImageMime,
+  mimeLabel,
+  modelShortLabel,
+  parseRawToolJson
+} from './lib/uiFormat'
 import logoUrl from '../assets/logo.png'
 
 declare global {
@@ -54,901 +80,6 @@ const api = window[IPC_API_KEY]
 
 if (!api) {
   throw new Error('Preload API is not available')
-}
-
-function modelShortLabel(model: string | undefined): string {
-  if (!model) return ''
-  const slash = model.indexOf('/')
-  return slash >= 0 ? model.slice(slash + 1) : model
-}
-
-function isFreeModel(model: string): boolean {
-  return model.endsWith(':free')
-}
-
-function formatRelativeTime(iso: string | undefined, now: number): string {
-  if (!iso) return ''
-  const ts = Date.parse(iso)
-  if (!Number.isFinite(ts)) return ''
-  const diff = Math.max(0, now - ts)
-  const min = Math.floor(diff / 60000)
-  if (min < 1) return 'только что'
-  if (min < 60) return `${min} мин`
-  const hours = Math.floor(min / 60)
-  if (hours < 24) return `${hours} ч`
-  const days = Math.floor(hours / 24)
-  if (days < 7) return `${days} дн`
-  return new Date(ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })
-}
-
-function freeOptionStyle(c: Palette): React.CSSProperties {
-  return {
-    background: c.bg === '#ffffff' ? '#eaf7ee' : '#1e2a1e',
-    color: c.bg === '#ffffff' ? '#1b5e20' : '#a5d6a7'
-  }
-}
-
-function parseRawToolJson(content: string): { tool: string } | null {
-  let text = content.trim()
-  const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(text)
-  if (fence) text = fence[1].trim()
-  if (!text.startsWith('{')) return null
-  try {
-    const obj = JSON.parse(text) as { name?: unknown; arguments?: unknown; parameters?: unknown }
-    if (typeof obj.name !== 'string' || !obj.name) return null
-    if (!('arguments' in obj) && !('parameters' in obj)) return null
-    if (typeof obj.arguments !== 'object' && typeof obj.parameters !== 'object') return null
-    return { tool: obj.name }
-  } catch {
-    return null
-  }
-}
-
-interface ChatEntry {
-  key: string
-  role: SessionMessage['role']
-  content: string
-  ts: number
-  attachments?: SessionAttachment[]
-  /** Сообщение лежит в очереди и ещё не отправлено в движок. */
-  queued?: boolean
-}
-
-interface PendingItem {
-  sessionId: string
-  content: string
-  files: SessionAttachment[]
-  localKey: string
-}
-
-function appendSystemNotice(
-  setChat: React.Dispatch<React.SetStateAction<ChatEntry[]>>,
-  keyPrefix: string,
-  content: string
-): void {
-  setChat((prev) => {
-    const last = prev[prev.length - 1]
-    if (last && last.role === 'system' && last.content === content) return prev
-    return [
-      ...prev,
-      { key: `${keyPrefix}-${Date.now()}`, role: 'system', content, ts: Date.now() }
-    ]
-  })
-}
-
-type ThemeMode = 'light' | 'dark'
-
-interface Palette {
-  bg: string
-  sidebarBg: string
-  border: string
-  text: string
-  textSecondary: string
-  accent: string
-  hover: string
-  selected: string
-  userBubble: string
-  errorBg: string
-  errorText: string
-  inputBg: string
-  disabledBtn: string
-  disabledIcon: string
-}
-
-const palettes: Record<ThemeMode, Palette> = {
-  light: {
-    bg: '#ffffff',
-    sidebarBg: '#f7f7f5',
-    border: '#e6e6e3',
-    text: '#1f1f1d',
-    textSecondary: '#8a8a86',
-    accent: '#6c3d98',
-    hover: '#ececea',
-    selected: '#e7e7e4',
-    userBubble: '#f1f1ef',
-    errorBg: '#fdecea',
-    errorText: '#b3261e',
-    inputBg: '#ffffff',
-    disabledBtn: '#e4e4e1',
-    disabledIcon: '#9a9a96'
-  },
-  dark: {
-    bg: '#191a1e',
-    sidebarBg: '#202127',
-    border: '#2e2f36',
-    text: '#e8e8ea',
-    textSecondary: '#93949c',
-    accent: '#6c3d98',
-    hover: '#26272e',
-    selected: '#2c2d35',
-    userBubble: '#26272e',
-    errorBg: '#3a2320',
-    errorText: '#f2b8b5',
-    inputBg: '#202127',
-    disabledBtn: '#2c2d35',
-    disabledIcon: '#6a6b73'
-  }
-}
-
-const THEME_KEY = 'milutti-theme'
-const ACCENT_KEY = 'milutti-accent-color'
-const SIDEBAR_WIDTH_KEY = 'milutti-sidebar-width'
-const SIDEBAR_MIN = 220
-const SIDEBAR_MAX = 560
-const BROWSER_WIDTH_KEY = 'milutti-browser-width'
-const BROWSER_MIN = 320
-const BROWSER_MAX = 900
-
-function migrateStorageKey(oldKey: string, newKey: string): void {
-  const old = localStorage.getItem(oldKey)
-  if (old !== null && localStorage.getItem(newKey) === null) {
-    localStorage.setItem(newKey, old)
-    localStorage.removeItem(oldKey)
-  }
-}
-migrateStorageKey('svoy-theme', THEME_KEY)
-migrateStorageKey('svoy-accent-color', ACCENT_KEY)
-
-function hexToRgba(hex: string, alpha: number): string {
-  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
-  if (!m) return hex
-  const n = parseInt(m[1], 16)
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
-}
-
-function ToolCallChip({ tool, raw, c }: { tool: string; raw: string; c: Palette }): React.ReactElement {
-  const [open, setOpen] = useState(false)
-  return (
-    <div style={{ margin: '6px 0' }}>
-      <button
-        onClick={() => setOpen((v) => !v)}
-        style={{
-          background: 'none',
-          border: `1px solid ${c.border}`,
-          color: c.textSecondary,
-          borderRadius: 8,
-          padding: '4px 10px',
-          fontSize: 12,
-          cursor: 'pointer',
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 6
-        }}
-      >
-        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }}>
-          {open ? <path d="M6 9l6 6 6-6" /> : <path d="M9 6l6 6-6 6" />}
-        </svg>
-        Вызов инструмента «{tool}»
-      </button>
-      <div style={{ fontSize: 12, color: c.textSecondary, marginTop: 2 }}>
-        Результат недоступен: модель напечатала вызов текстом вместо выполнения.
-      </div>
-      {open && (
-        <pre
-          style={{
-            margin: '6px 0 0',
-            padding: '8px 10px',
-            background: c.sidebarBg,
-            border: `1px solid ${c.border}`,
-            borderRadius: 8,
-            fontSize: 12,
-            whiteSpace: 'pre-wrap',
-            color: c.text
-          }}
-        >
-          {raw}
-        </pre>
-      )}
-    </div>
-  )
-}
-
-function formatMessageTime(ts: number): string {
-  const d = new Date(ts)
-  const now = new Date()
-  const sameDay = d.toDateString() === now.toDateString()
-  const time = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
-  if (sameDay) return `Сегодня в ${time}`
-  const yesterday = new Date(now)
-  yesterday.setDate(now.getDate() - 1)
-  if (d.toDateString() === yesterday.toDateString()) return `Вчера в ${time}`
-  return `${d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' })}, ${time}`
-}
-
-const navItemBase: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 10,
-  width: 'calc(100% - 16px)',
-  margin: '0 8px',
-  padding: '8px 10px',
-  borderRadius: 8,
-  border: 'none',
-  background: 'transparent',
-  fontSize: 13.5,
-  fontFamily: 'inherit',
-  textAlign: 'left',
-  cursor: 'pointer'
-}
-
-const typingKeyframes = `
-@keyframes svoySpin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-@keyframes svoyPulse {
-  0%, 100% { opacity: 0.45; }
-  50% { opacity: 1; }
-}
-`
-
-function TypingIndicator({
-  c,
-  thought
-}: {
-  c: Palette
-  thought?: string
-}): React.ReactElement {
-  const ring = 'radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px))'
-  const text = (thought ?? '').trim()
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: '100%' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: c.textSecondary }}>
-        <span
-          style={{
-            width: 16,
-            height: 16,
-            borderRadius: '50%',
-            background: `conic-gradient(from 0deg, ${hexToRgba(c.accent, 0.12)} 0%, ${c.accent} 100%)`,
-            WebkitMask: ring,
-            mask: ring,
-            display: 'block',
-            flexShrink: 0,
-            animation: 'svoySpin 0.8s linear infinite'
-          }}
-        />
-        Думаю…
-      </div>
-      {text && (
-        <div
-          style={{
-            borderLeft: `2px solid ${c.accent}`,
-            padding: '6px 10px',
-            background: c.inputBg,
-            borderRadius: '0 8px 8px 0',
-            fontSize: 12,
-            lineHeight: 1.55,
-            color: c.textSecondary,
-            whiteSpace: 'pre-wrap',
-            overflowWrap: 'anywhere',
-            maxHeight: 160,
-            overflowY: 'auto'
-          }}
-        >
-          {text}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function attachmentMime(uri: string): string {
-  const m = /^data:([^;,]*)/.exec(uri)
-  return m ? m[1] : ''
-}
-
-function isImageMime(mime: string): boolean {
-  return mime.startsWith('image/')
-}
-
-function mimeLabel(uri: string, name?: string): string {
-  if (name && /\.[a-z0-9]{1,6}$/i.test(name)) {
-    const ext = name.split('.').pop() ?? ''
-    if (ext) return ext.toUpperCase()
-  }
-  const mime = attachmentMime(uri)
-  const slash = mime.indexOf('/')
-  if (slash > 0) return mime.slice(slash + 1).toUpperCase()
-  return 'ФАЙЛ'
-}
-
-function AttachmentStrip({ attachments, c }: { attachments: SessionAttachment[]; c: Palette }): React.ReactElement {
-  return (
-    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-      {attachments.map((a, i) => {
-        const mime = attachmentMime(a.uri)
-        return isImageMime(mime) ? (
-          <img
-            key={`${i}-${a.name ?? ''}`}
-            src={a.uri}
-            alt={a.name ?? 'изображение'}
-            style={{
-              maxWidth: 200,
-              maxHeight: 150,
-              borderRadius: 10,
-              border: `1px solid ${c.border}`,
-              objectFit: 'cover',
-              display: 'block'
-            }}
-          />
-        ) : (
-          <div
-            key={`${i}-${a.name ?? ''}`}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '8px 12px',
-              borderRadius: 10,
-              border: `1px solid ${c.border}`,
-              background: c.hover,
-              maxWidth: 260
-            }}
-          >
-            <span
-              style={{
-                fontSize: 10,
-                fontWeight: 700,
-                color: c.accent,
-                border: `1px solid ${c.accent}`,
-                borderRadius: 5,
-                padding: '2px 5px',
-                flexShrink: 0,
-                letterSpacing: 0.5
-              }}
-            >
-              {mimeLabel(a.uri, a.name)}
-            </span>
-            <span
-              style={{
-                fontSize: 12.5,
-                color: c.text,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap'
-              }}
-            >
-              {a.name ?? 'файл'}
-            </span>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
-function SettingsView({
-  c,
-  draft,
-  saved,
-  busy,
-  notice,
-  engineState,
-  onDraftChange,
-  onPickProvider,
-  onSave,
-  onNoticeClear,
-  onBack
-}: {
-  c: Palette
-  draft: AppSettings
-  saved: AppSettings
-  busy: boolean
-  notice: { kind: 'ok' | 'err'; text: string } | null
-  engineState: EngineStatus['state']
-  onDraftChange: (s: AppSettings) => void
-  onPickProvider: (p: ProviderId) => void
-  onSave: () => void
-  onNoticeClear: () => void
-  onBack: () => void
-}): React.ReactElement {
-  const meta = PROVIDER_INFO[draft.provider]
-  const dirty =
-    draft.provider !== saved.provider ||
-    draft.apiKey !== saved.apiKey ||
-    draft.model !== saved.model ||
-    draft.proxyUrl !== saved.proxyUrl ||
-    draft.launchOnStartup !== saved.launchOnStartup ||
-    draft.accentColor !== saved.accentColor ||
-    JSON.stringify(draft.apiKeys) !== JSON.stringify(saved.apiKeys)
-  const apiKeyNeeded = meta.envKey !== ''
-
-  const fieldStyle: React.CSSProperties = {
-    border: `1px solid ${c.border}`,
-    borderRadius: 8,
-    background: c.inputBg,
-    color: c.text,
-    fontSize: 13,
-    fontFamily: 'inherit',
-    padding: '8px 10px',
-    outline: 'none',
-    width: '100%',
-    boxSizing: 'border-box'
-  }
-
-  const selectProvider = (e: React.ChangeEvent<HTMLSelectElement>): void =>
-    onPickProvider(e.target.value as ProviderId)
-
-  const openKeysUrl = (): void => {
-    if (meta.keysUrl) {
-      window.open(meta.keysUrl, '_blank', 'noopener')
-    }
-  }
-
-  return (
-    <>
-      <header
-        style={{
-          height: 52,
-          flexShrink: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '0 20px',
-          borderBottom: `1px solid ${c.border}`
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button
-            onClick={onBack}
-            title="Вернуться к чату"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 30,
-              height: 30,
-              borderRadius: 8,
-              border: `1px solid ${c.border}`,
-              background: 'transparent',
-              color: c.textSecondary,
-              cursor: 'pointer'
-            }}
-          >
-            <IconBack />
-          </button>
-          <span style={{ fontSize: 15, fontWeight: 600 }}>Настройки</span>
-        </div>
-        <span style={{ fontSize: 12, color: c.textSecondary }}>
-          Движок: {engineState === 'running' ? 'запущен' : engineState === 'starting' ? 'запускается…' : engineState === 'error' ? 'ошибка' : 'остановлен'}
-        </span>
-      </header>
-
-      <div style={{ flex: 1, overflowY: 'auto' }}>
-        <div style={{ maxWidth: 680, margin: '0 auto', padding: '24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
-          <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <span style={{ fontSize: 13, fontWeight: 600 }}>Провайдер LLM</span>
-            {(Object.keys(PROVIDER_INFO) as ProviderId[]).map((id) => {
-              const info = PROVIDER_INFO[id]
-              const active = draft.provider === id
-              const hasKey = Boolean(draft.apiKeys[id]?.trim())
-              return (
-                <button
-                  key={id}
-                  onClick={() => onPickProvider(id)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: 10,
-                    textAlign: 'left',
-                    padding: '10px 12px',
-                    borderRadius: 10,
-                    border: `1px solid ${active ? c.accent : c.border}`,
-                    background: hasKey ? (c.bg === '#ffffff' ? '#eaf7ee' : '#1e2a1e') : 'transparent',
-                    color: c.text,
-                    cursor: 'pointer',
-                    fontFamily: 'inherit'
-                  }}
-                >
-                  <span
-                    style={{
-                      width: 14,
-                      height: 14,
-                      borderRadius: '50%',
-                      border: `2px solid ${active ? c.accent : c.border}`,
-                      background: active ? c.accent : 'transparent',
-                      marginTop: 2,
-                      flexShrink: 0
-                    }}
-                  />
-                  <span style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
-                    <span style={{ fontSize: 13.5, fontWeight: 600 }}>{info.label}</span>
-                    <span style={{ fontSize: 12, color: c.textSecondary }}>{info.hint}</span>
-                    {info.keysUrl && (
-                      <span
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          window.open(info.keysUrl, '_blank', 'noopener')
-                        }}
-                        style={{ fontSize: 12, color: c.accent, textDecoration: 'underline', width: 'fit-content', cursor: 'pointer' }}
-                      >
-                        Получить ключ →
-                      </span>
-                    )}
-                  </span>
-                </button>
-              )
-            })}
-          </section>
-
-          <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <span style={{ fontSize: 13, fontWeight: 600 }}>Модель</span>
-            <select
-              value={draft.model}
-              onChange={(e) => onDraftChange({ ...draft, model: e.target.value })}
-              style={fieldStyle}
-            >
-              {meta.models.map((m) => (
-                <option key={m} value={m} style={isFreeModel(m) ? freeOptionStyle(c) : undefined}>{m}</option>
-              ))}
-              {!meta.models.includes(draft.model) && draft.model && (
-                <option key={draft.model} value={draft.model} style={isFreeModel(draft.model) ? freeOptionStyle(c) : undefined}>{draft.model}</option>
-              )}
-            </select>
-            <input
-              value={draft.model}
-              onChange={(e) => onDraftChange({ ...draft, model: e.target.value })}
-              placeholder="или впиши свой идентификатор провайдер/модель"
-              style={fieldStyle}
-            />
-          </section>
-
-          {apiKeyNeeded && (
-            <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <span style={{ fontSize: 13, fontWeight: 600 }}>
-                API-ключ ({meta.envKey})
-              </span>
-              <input
-                type="password"
-                value={draft.apiKey}
-                onChange={(e) =>
-                  onDraftChange({
-                    ...draft,
-                    apiKey: e.target.value,
-                    apiKeys: { ...draft.apiKeys, [draft.provider]: e.target.value }
-                  })
-                }
-                placeholder="gsk_… / sk-… / AIza…"
-                style={fieldStyle}
-              />
-              <button
-                onClick={openKeysUrl}
-                style={{
-                  alignSelf: 'flex-start',
-                  fontSize: 12,
-                  color: c.accent,
-                  background: 'transparent',
-                  border: 'none',
-                  textDecoration: 'underline',
-                  cursor: 'pointer',
-                  fontFamily: 'inherit',
-                  padding: 0
-                }}
-              >
-                Где взять ключ ({meta.keysUrl})
-              </button>
-            </section>
-          )}
-
-
-
-          <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <span style={{ fontSize: 13, fontWeight: 600 }}>Прокси (необязательно)</span>
-            <input
-              value={draft.proxyUrl}
-              onChange={(e) => onDraftChange({ ...draft, proxyUrl: e.target.value })}
-              placeholder="http://127.0.0.1:7890"
-              style={fieldStyle}
-            />
-          </section>
-
-          <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <span style={{ fontSize: 13, fontWeight: 600 }}>Приложение</span>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={draft.launchOnStartup}
-                onChange={(e) => onDraftChange({ ...draft, launchOnStartup: e.target.checked })}
-                style={{ width: 16, height: 16, accentColor: c.accent, cursor: 'pointer' }}
-              />
-              <span style={{ fontSize: 13 }}>
-                Запускать при включении Windows
-              </span>
-            </label>
-            <span style={{ fontSize: 12, color: c.textSecondary }}>
-              Приложение стартует скрыто (в фоне), окно не открывается.
-            </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8 }}>
-              <input
-                type="color"
-                value={/^#[0-9a-fA-F]{6}$/.test(draft.accentColor) ? draft.accentColor : '#000000'}
-                onChange={(e) => onDraftChange({ ...draft, accentColor: e.target.value })}
-                style={{
-                  width: 44,
-                  height: 30,
-                  padding: 0,
-                  border: `1px solid ${c.border}`,
-                  borderRadius: 8,
-                  background: c.inputBg,
-                  cursor: 'pointer'
-                }}
-              />
-              <input
-                value={draft.accentColor}
-                onChange={(e) => onDraftChange({ ...draft, accentColor: e.target.value })}
-                placeholder="#6c3d98"
-                style={{ ...fieldStyle, width: 130 }}
-                spellCheck={false}
-              />
-              <button
-                type="button"
-                onClick={() => onDraftChange({ ...draft, accentColor: DEFAULT_SETTINGS.accentColor })}
-                style={{
-                  padding: '7px 12px',
-                  borderRadius: 8,
-                  border: `1px solid ${c.border}`,
-                  background: 'transparent',
-                  color: c.textSecondary,
-                  fontSize: 12,
-                  cursor: 'pointer'
-                }}
-              >
-                Сбросить
-              </button>
-              <span style={{ fontSize: 12, color: c.textSecondary }}>
-                Цвет кнопок, спиннера и чекбоксов.
-              </span>
-            </div>
-          </section>
-
-
-          {notice && (
-            <div
-              style={{
-                fontSize: 12.5,
-                padding: '10px 12px',
-                borderRadius: 8,
-                background: notice.kind === 'ok' ? (c.bg === '#ffffff' ? '#eef7ee' : '#1e2a1e') : c.errorBg,
-                color: notice.kind === 'ok' ? (c.bg === '#ffffff' ? '#2e7d32' : '#a5d6a7') : c.errorText,
-                whiteSpace: 'pre-wrap'
-              }}
-            >
-              {notice.text}
-              <button
-                onClick={onNoticeClear}
-                style={{ marginLeft: 8, background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: 12.5, padding: 0 }}
-              >
-                ✕
-              </button>
-            </div>
-          )}
-
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-            <button
-              onClick={onSave}
-              disabled={busy || !dirty}
-              style={{
-                padding: '8px 18px',
-                borderRadius: 8,
-                border: 'none',
-                background: !dirty || busy ? c.disabledBtn : c.accent,
-                color: !dirty || busy ? c.disabledIcon : '#fff',
-                fontSize: 13,
-                fontWeight: 600,
-                fontFamily: 'inherit',
-                cursor: !dirty || busy ? 'default' : 'pointer'
-              }}
-            >
-              {busy ? 'Сохраняю и перезапускаю движок…' : 'Сохранить'}
-            </button>
-            <span style={{ fontSize: 12, color: c.textSecondary }}>
-              Сохранение перезапускает движок с новыми настройками.
-            </span>
-          </div>
-        </div>
-      </div>
-    </>
-  )
-}
-
-function UpdateBanner({
-  status,
-  dismissed,
-  palette,
-  onDismiss,
-  onDownload,
-  onInstall
-}: {
-  status: UpdateStatus
-  dismissed: boolean
-  palette: Palette
-  onDismiss: () => void
-  onDownload: () => void
-  onInstall: () => void
-}): React.ReactElement | null {
-  if (status.state === 'error') {
-    return (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          padding: '8px 20px',
-          background: palette.bg === '#ffffff' ? '#fdecea' : '#2a1b1a',
-          borderBottom: `1px solid ${palette.border}`,
-          fontSize: 13
-        }}
-      >
-        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          Не удалось проверить обновления: {status.error ?? 'неизвестная ошибка'}
-        </span>
-        <button
-          onClick={onDismiss}
-          title="Скрыть"
-          style={{
-            border: 'none',
-            background: 'transparent',
-            color: palette.textSecondary,
-            fontSize: 16,
-            cursor: 'pointer',
-            lineHeight: 1,
-            padding: '0 2px'
-          }}
-        >
-          ×
-        </button>
-      </div>
-    )
-  }
-  if (status.state === 'available') {
-    if (dismissed) return null
-    return (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 12,
-          padding: '8px 20px',
-          background: palette.bg === '#ffffff' ? '#eaf7ee' : '#1e2a1e',
-          borderBottom: `1px solid ${palette.border}`,
-          fontSize: 13
-        }}
-      >
-        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          Доступно обновление MILUTTI{status.version ? ` до версии ${status.version}` : ''}
-        </span>
-        <button
-          onClick={onDownload}
-          style={{
-            border: 'none',
-            borderRadius: 6,
-            padding: '5px 12px',
-            fontSize: 12,
-            fontFamily: 'inherit',
-            cursor: 'pointer',
-            background: palette.accent,
-            color: '#fff',
-            fontWeight: 600,
-            flexShrink: 0
-          }}
-        >
-          Скачать
-        </button>
-        <button
-          onClick={onDismiss}
-          title="Не сейчас"
-          style={{
-            border: 'none',
-            background: 'transparent',
-            color: palette.textSecondary,
-            fontSize: 16,
-            cursor: 'pointer',
-            lineHeight: 1,
-            padding: '0 2px',
-            flexShrink: 0
-          }}
-        >
-          ×
-        </button>
-      </div>
-    )
-  }
-
-  if (status.state === 'downloading') {
-    const pct = Math.round(status.progress ?? 0)
-    return (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 12,
-          padding: '8px 20px',
-          background: palette.bg === '#ffffff' ? '#eef3fb' : '#1a2230',
-          borderBottom: `1px solid ${palette.border}`,
-          fontSize: 13
-        }}
-      >
-        <span style={{ flexShrink: 0 }}>Скачивание обновления… {pct}%</span>
-        <div
-          style={{
-            flex: 1,
-            height: 4,
-            borderRadius: 2,
-            background: palette.bg === '#ffffff' ? '#d8e2f0' : '#2a3648',
-            overflow: 'hidden'
-          }}
-        >
-          <div
-            style={{
-              width: `${pct}%`,
-              height: '100%',
-              background: palette.accent,
-              transition: 'width 0.3s ease'
-            }}
-          />
-        </div>
-      </div>
-    )
-  }
-
-  if (status.state === 'downloaded') {
-    return (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 12,
-          padding: '8px 20px',
-          background: palette.bg === '#ffffff' ? '#eaf7ee' : '#1e2a1e',
-          borderBottom: `1px solid ${palette.border}`,
-          fontSize: 13
-        }}
-      >
-        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          Обновление{status.version ? ` до версии ${status.version}` : ''} скачано и установится при выходе
-        </span>
-        <button
-          onClick={onInstall}
-          style={{
-            border: 'none',
-            borderRadius: 6,
-            padding: '5px 12px',
-            fontSize: 12,
-            fontFamily: 'inherit',
-            cursor: 'pointer',
-            background: palette.accent,
-            color: '#fff',
-            fontWeight: 600,
-            flexShrink: 0
-          }}
-        >
-          Перезапустить и установить
-        </button>
-      </div>
-    )
-  }
-
-  return null
 }
 
 function App(): React.ReactElement {
@@ -976,7 +107,7 @@ function App(): React.ReactElement {
   >(null)
   const [view, setView] = useState<'chat' | 'settings' | 'browser'>('chat')
   const [browserUrl, setBrowserUrl] = useState('')
-  const [browserTitle, setBrowserTitle] = useState('Браузер')
+  const [browserTitle, setBrowserTitle] = useState('Р‘СЂР°СѓР·РµСЂ')
   const [browserLoading, setBrowserLoading] = useState(false)
   const [browserCanBack, setBrowserCanBack] = useState(false)
   const [browserCanForward, setBrowserCanForward] = useState(false)
@@ -1021,7 +152,7 @@ function App(): React.ReactElement {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const pendingRef = useRef<PendingItem[]>([])
   const sendingRef = useRef(false)
-  /** Занятость по сессиям: ответ в одном чате не блокирует остальные. */
+  /** Р—Р°РЅСЏС‚РѕСЃС‚СЊ РїРѕ СЃРµСЃСЃРёСЏРј: РѕС‚РІРµС‚ РІ РѕРґРЅРѕРј С‡Р°С‚Рµ РЅРµ Р±Р»РѕРєРёСЂСѓРµС‚ РѕСЃС‚Р°Р»СЊРЅС‹Рµ. */
   const busyBySessionRef = useRef<Record<string, boolean>>({})
   const drainRef = useRef<(sessionId?: string) => void>(() => {})
   const idleWaitersRef = useRef<Map<string, () => void>>(new Map())
@@ -1088,7 +219,7 @@ function App(): React.ReactElement {
     window.addEventListener('pointerup', onUp)
   }
 
-  // Левый край правой панели: тянем влево — панель шире.
+  // Р›РµРІС‹Р№ РєСЂР°Р№ РїСЂР°РІРѕР№ РїР°РЅРµР»Рё: С‚СЏРЅРµРј РІР»РµРІРѕ вЂ” РїР°РЅРµР»СЊ С€РёСЂРµ.
   const startBrowserResize = (e: React.PointerEvent<HTMLDivElement>): void => {
     e.preventDefault()
     const startX = e.clientX
@@ -1188,7 +319,7 @@ function App(): React.ReactElement {
         appendSystemNotice(
           setChat,
           'histerr',
-          `Не удалось загрузить историю: ${
+          `РќРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РіСЂСѓР·РёС‚СЊ РёСЃС‚РѕСЂРёСЋ: ${
             err instanceof Error ? err.message : String(err)
           }`
         )
@@ -1232,7 +363,7 @@ function App(): React.ReactElement {
       if (list.length > 0) {
         await selectChatRef.current?.(list[0].id)
       } else {
-        const info = await api.sessionCreate(`Новый чат ${new Date().toLocaleTimeString()}`, p?.path)
+        const info = await api.sessionCreate(`РќРѕРІС‹Р№ С‡Р°С‚ ${new Date().toLocaleTimeString()}`, p?.path)
         setSessions([info])
         setSessionProject((prev) => (p && prev[info.id] !== p.id ? { ...prev, [info.id]: p.id } : prev))
         setActiveId(info.id)
@@ -1252,11 +383,11 @@ function App(): React.ReactElement {
         setEngine(started)
         setStatus(
           started.state === 'running'
-            ? `Движок запущен (порт ${started.port ?? '?'})`
-            : 'Движок запускается…'
+            ? `Р”РІРёР¶РѕРє Р·Р°РїСѓС‰РµРЅ (РїРѕСЂС‚ ${started.port ?? '?'})`
+            : 'Р”РІРёР¶РѕРє Р·Р°РїСѓСЃРєР°РµС‚СЃСЏвЂ¦'
         )
       } else {
-        setStatus(`Движок запущен (порт ${st.port ?? '?'})`)
+        setStatus(`Р”РІРёР¶РѕРє Р·Р°РїСѓС‰РµРЅ (РїРѕСЂС‚ ${st.port ?? '?'})`)
       }
       let saved: AppSettings | null = null
       try {
@@ -1353,7 +484,7 @@ function App(): React.ReactElement {
         return
       }
       if (event.type === 'message') {
-        // Сообщения фоновых сессий не должны попадать в активный чат.
+        // РЎРѕРѕР±С‰РµРЅРёСЏ С„РѕРЅРѕРІС‹С… СЃРµСЃСЃРёР№ РЅРµ РґРѕР»Р¶РЅС‹ РїРѕРїР°РґР°С‚СЊ РІ Р°РєС‚РёРІРЅС‹Р№ С‡Р°С‚.
         if (event.sessionId !== activeIdRef.current) return
         setChat((prev) => {
           const entry: ChatEntry = {
@@ -1466,7 +597,7 @@ function App(): React.ReactElement {
         appendSystemNotice(
           setChat,
           'fb',
-          `Провайдер недоступен — переключаюсь на ${modelShortLabel(event.to)} (${event.to}).`
+          `РџСЂРѕРІР°Р№РґРµСЂ РЅРµРґРѕСЃС‚СѓРїРµРЅ вЂ” РїРµСЂРµРєР»СЋС‡Р°СЋСЃСЊ РЅР° ${modelShortLabel(event.to)} (${event.to}).`
         )
       } else if (event.type === 'fallback-exhausted') {
         const failedSid = event.sessionId
@@ -1524,7 +655,7 @@ function App(): React.ReactElement {
   const handleChatScroll = (): void => {
     const el = chatScrollRef.current
     if (!el) return
-    // Не дёргаем ленту, если пользователь ушёл от низа читать текст.
+    // РќРµ РґС‘СЂРіР°РµРј Р»РµРЅС‚Сѓ, РµСЃР»Рё РїРѕР»СЊР·РѕРІР°С‚РµР»СЊ СѓС€С‘Р» РѕС‚ РЅРёР·Р° С‡РёС‚Р°С‚СЊ С‚РµРєСЃС‚.
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
     autoScrollRef.current = atBottom
     if (atBottom === showJumpButton) setShowJumpButton(!atBottom)
@@ -1546,7 +677,7 @@ function App(): React.ReactElement {
 
   const openInBrowser = (url: string): void => {
     setAddressDraft(url)
-    setBrowserTitle('Браузер')
+    setBrowserTitle('Р‘СЂР°СѓР·РµСЂ')
     setView('browser')
     void api.browserNavigate(url)
   }
@@ -1557,7 +688,7 @@ function App(): React.ReactElement {
         if (event.type !== 'state') return
         const s = event.state
         setBrowserUrl(s.url)
-        setBrowserTitle(s.title || 'Браузер')
+        setBrowserTitle(s.title || 'Р‘СЂР°СѓР·РµСЂ')
         setBrowserLoading(s.loading)
         setBrowserCanBack(s.canBack)
         setBrowserCanForward(s.canForward)
@@ -1594,7 +725,7 @@ function App(): React.ReactElement {
         setSettings(s)
         setSettingsDraft(s)
       } catch {
-        setSettingsNotice({ kind: 'err', text: 'Не удалось загрузить настройки' })
+        setSettingsNotice({ kind: 'err', text: 'РќРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РіСЂСѓР·РёС‚СЊ РЅР°СЃС‚СЂРѕР№РєРё' })
       } finally {
         setSettingsLoaded(true)
       }
@@ -1614,24 +745,24 @@ function App(): React.ReactElement {
         setSettingsNotice({
           kind: 'ok',
           text: res.engineRestarted
-            ? `Сохранено. Движок перезапущен с моделью ${modelLabel}.`
-            : 'Сохранено. Движок подхватит настройки при следующем запуске.'
+            ? `РЎРѕС…СЂР°РЅРµРЅРѕ. Р”РІРёР¶РѕРє РїРµСЂРµР·Р°РїСѓС‰РµРЅ СЃ РјРѕРґРµР»СЊСЋ ${modelLabel}.`
+            : 'РЎРѕС…СЂР°РЅРµРЅРѕ. Р”РІРёР¶РѕРє РїРѕРґС…РІР°С‚РёС‚ РЅР°СЃС‚СЂРѕР№РєРё РїСЂРё СЃР»РµРґСѓСЋС‰РµРј Р·Р°РїСѓСЃРєРµ.'
         })
         const st = await api.engineStatus()
         setEngine(st)
         setStatus(
-          st.state === 'running' ? `Движок запущен (порт ${st.port ?? '?'})` : 'Движок остановлен'
+          st.state === 'running' ? `Р”РІРёР¶РѕРє Р·Р°РїСѓС‰РµРЅ (РїРѕСЂС‚ ${st.port ?? '?'})` : 'Р”РІРёР¶РѕРє РѕСЃС‚Р°РЅРѕРІР»РµРЅ'
         )
       } else {
         setSettingsNotice({
           kind: 'err',
-          text: `Ошибка сохранения: ${res.error ?? 'неизвестно'}`
+          text: `РћС€РёР±РєР° СЃРѕС…СЂР°РЅРµРЅРёСЏ: ${res.error ?? 'РЅРµРёР·РІРµСЃС‚РЅРѕ'}`
         })
       }
     } catch (err) {
       setSettingsNotice({
         kind: 'err',
-        text: `Ошибка сохранения: ${err instanceof Error ? err.message : String(err)}`
+        text: `РћС€РёР±РєР° СЃРѕС…СЂР°РЅРµРЅРёСЏ: ${err instanceof Error ? err.message : String(err)}`
       })
     } finally {
       setSettingsBusy(false)
@@ -1660,7 +791,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'pswkey',
-        `Для провайдера «${meta.label}» нужен свой API-ключ, а сохранённый ключ относится к «${PROVIDER_INFO[settings.provider].label}». Откройте Настройки (шестерёнка внизу слева), выберите провайдера и введите его ключ — после сохранения он переключится автоматически.`
+        `Р”Р»СЏ РїСЂРѕРІР°Р№РґРµСЂР° В«${meta.label}В» РЅСѓР¶РµРЅ СЃРІРѕР№ API-РєР»СЋС‡, Р° СЃРѕС…СЂР°РЅС‘РЅРЅС‹Р№ РєР»СЋС‡ РѕС‚РЅРѕСЃРёС‚СЃСЏ Рє В«${PROVIDER_INFO[settings.provider].label}В». РћС‚РєСЂРѕР№С‚Рµ РќР°СЃС‚СЂРѕР№РєРё (С€РµСЃС‚РµСЂС‘РЅРєР° РІРЅРёР·Сѓ СЃР»РµРІР°), РІС‹Р±РµСЂРёС‚Рµ РїСЂРѕРІР°Р№РґРµСЂР° Рё РІРІРµРґРёС‚Рµ РµРіРѕ РєР»СЋС‡ вЂ” РїРѕСЃР»Рµ СЃРѕС…СЂР°РЅРµРЅРёСЏ РѕРЅ РїРµСЂРµРєР»СЋС‡РёС‚СЃСЏ Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРё.`
       )
       return
     }
@@ -1697,7 +828,7 @@ function App(): React.ReactElement {
         appendSystemNotice(
           setChat,
           'pswerr',
-          `Не удалось сменить провайдера: ${res.error ?? 'неизвестно'}`
+          `РќРµ СѓРґР°Р»РѕСЃСЊ СЃРјРµРЅРёС‚СЊ РїСЂРѕРІР°Р№РґРµСЂР°: ${res.error ?? 'РЅРµРёР·РІРµСЃС‚РЅРѕ'}`
         )
       }
     } catch (err) {
@@ -1706,7 +837,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'pswerr',
-        `Не удалось сменить провайдера: ${err instanceof Error ? err.message : String(err)}`
+        `РќРµ СѓРґР°Р»РѕСЃСЊ СЃРјРµРЅРёС‚СЊ РїСЂРѕРІР°Р№РґРµСЂР°: ${err instanceof Error ? err.message : String(err)}`
       )
     } finally {
       setProviderSwitching(false)
@@ -1792,7 +923,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'toggleerr',
-        `Не удалось переключить: ${res.error ?? 'неизвестно'}`
+        `РќРµ СѓРґР°Р»РѕСЃСЊ РїРµСЂРµРєР»СЋС‡РёС‚СЊ: ${res.error ?? 'РЅРµРёР·РІРµСЃС‚РЅРѕ'}`
       )
       return false
     } catch (err) {
@@ -1803,7 +934,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'toggleerr',
-        `Не удалось переключить: ${err instanceof Error ? err.message : String(err)}`
+        `РќРµ СѓРґР°Р»РѕСЃСЊ РїРµСЂРµРєР»СЋС‡РёС‚СЊ: ${err instanceof Error ? err.message : String(err)}`
       )
       return false
     } finally {
@@ -1817,7 +948,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'togglekey',
-        '«Платно» работает через платного провайдера Milutti. Добавьте ключ PROXYAPI_API_KEY в Настройках (шестерёнка внизу слева), чтобы включить.'
+        'В«РџР»Р°С‚РЅРѕВ» СЂР°Р±РѕС‚Р°РµС‚ С‡РµСЂРµР· РїР»Р°С‚РЅРѕРіРѕ РїСЂРѕРІР°Р№РґРµСЂР° Milutti. Р”РѕР±Р°РІСЊС‚Рµ РєР»СЋС‡ PROXYAPI_API_KEY РІ РќР°СЃС‚СЂРѕР№РєР°С… (С€РµСЃС‚РµСЂС‘РЅРєР° РІРЅРёР·Сѓ СЃР»РµРІР°), С‡С‚РѕР±С‹ РІРєР»СЋС‡РёС‚СЊ.'
       )
       return
     }
@@ -1845,10 +976,10 @@ function App(): React.ReactElement {
   }
 
   const createSession = async (): Promise<void> => {
-    const info = await api.sessionCreate(`Новый чат ${new Date().toLocaleTimeString()}`, activeProject?.path)
+    const info = await api.sessionCreate(`РќРѕРІС‹Р№ С‡Р°С‚ ${new Date().toLocaleTimeString()}`, activeProject?.path)
     await refreshSessions()
-    // Список сессий фильтруется по каталогу — страховка, что новый чат
-    // всё равно появится в сайдбаре даже при гонке с обновлением списка.
+    // РЎРїРёСЃРѕРє СЃРµСЃСЃРёР№ С„РёР»СЊС‚СЂСѓРµС‚СЃСЏ РїРѕ РєР°С‚Р°Р»РѕРіСѓ вЂ” СЃС‚СЂР°С…РѕРІРєР°, С‡С‚Рѕ РЅРѕРІС‹Р№ С‡Р°С‚
+    // РІСЃС‘ СЂР°РІРЅРѕ РїРѕСЏРІРёС‚СЃСЏ РІ СЃР°Р№РґР±Р°СЂРµ РґР°Р¶Рµ РїСЂРё РіРѕРЅРєРµ СЃ РѕР±РЅРѕРІР»РµРЅРёРµРј СЃРїРёСЃРєР°.
     setSessions((prev) =>
       prev.some((s) => s.id === info.id) ? prev : [info, ...prev]
     )
@@ -1886,8 +1017,8 @@ function App(): React.ReactElement {
   }
 
   const deleteChat = async (id: string): Promise<void> => {
-    const title = sessions.find((s) => s.id === id)?.title ?? 'чат'
-    const ok = confirm(`Удалить чат «${title}»? Это действие необратимо.`)
+    const title = sessions.find((s) => s.id === id)?.title ?? 'С‡Р°С‚'
+    const ok = confirm(`РЈРґР°Р»РёС‚СЊ С‡Р°С‚ В«${title}В»? Р­С‚Рѕ РґРµР№СЃС‚РІРёРµ РЅРµРѕР±СЂР°С‚РёРјРѕ.`)
     if (!ok) return
     try {
       await api.sessionDelete(id)
@@ -1900,7 +1031,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'delerr',
-        `Не удалось удалить чат: ${
+        `РќРµ СѓРґР°Р»РѕСЃСЊ СѓРґР°Р»РёС‚СЊ С‡Р°С‚: ${
           err instanceof Error ? err.message : String(err)
         }`
       )
@@ -1979,7 +1110,7 @@ function App(): React.ReactElement {
     if (!list || list.length === 0) return
     for (const f of Array.from(list)) {
       if (f.size > 10 * 1024 * 1024) {
-        setStatus(`Файл «${f.name}» пропущен: больше 10 МБ`)
+        setStatus(`Р¤Р°Р№Р» В«${f.name}В» РїСЂРѕРїСѓС‰РµРЅ: Р±РѕР»СЊС€Рµ 10 РњР‘`)
         continue
       }
       const uri = await new Promise<string>((resolve, reject) => {
@@ -2028,7 +1159,7 @@ function App(): React.ReactElement {
     files: SessionAttachment[],
     localKey: string
   ): Promise<void> => {
-    // Помеченное как «в очереди» сообщение уже показано — просто снимаем метку.
+    // РџРѕРјРµС‡РµРЅРЅРѕРµ РєР°Рє В«РІ РѕС‡РµСЂРµРґРёВ» СЃРѕРѕР±С‰РµРЅРёРµ СѓР¶Рµ РїРѕРєР°Р·Р°РЅРѕ вЂ” РїСЂРѕСЃС‚Рѕ СЃРЅРёРјР°РµРј РјРµС‚РєСѓ.
     setChat((prev) => prev.map((e) => (e.key === localKey ? { ...e, queued: false } : e)))
     busyBySessionRef.current[sessionId] = true
     setSessionBusy((prev) => ({ ...prev, [sessionId]: true }))
@@ -2041,7 +1172,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'err',
-        `Ошибка отправки: ${err instanceof Error ? err.message : String(err)}`
+        `РћС€РёР±РєР° РѕС‚РїСЂР°РІРєРё: ${err instanceof Error ? err.message : String(err)}`
       )
       delete busyBySessionRef.current[sessionId]
       setSessionBusy((prev) => {
@@ -2066,7 +1197,7 @@ function App(): React.ReactElement {
     if (!content.trim() && files.length === 0) return
     const key = makeLocalKey()
     if (busyBySessionRef.current[activeId]) {
-      // #6: сообщение остаётся видимым в ленте с пометкой «в очереди».
+      // #6: СЃРѕРѕР±С‰РµРЅРёРµ РѕСЃС‚Р°С‘С‚СЃСЏ РІРёРґРёРјС‹Рј РІ Р»РµРЅС‚Рµ СЃ РїРѕРјРµС‚РєРѕР№ В«РІ РѕС‡РµСЂРµРґРёВ».
       pendingRef.current = [
         ...pendingRef.current,
         { sessionId: activeId, content, files, localKey: key }
@@ -2113,7 +1244,7 @@ function App(): React.ReactElement {
       await sendMessage(next.sessionId, next.content, next.files, next.localKey)
     } finally {
       sendingRef.current = false
-      // Очередь другой сессии, которая уже свободна, может идти параллельно.
+      // РћС‡РµСЂРµРґСЊ РґСЂСѓРіРѕР№ СЃРµСЃСЃРёРё, РєРѕС‚РѕСЂР°СЏ СѓР¶Рµ СЃРІРѕР±РѕРґРЅР°, РјРѕР¶РµС‚ РёРґС‚Рё РїР°СЂР°Р»Р»РµР»СЊРЅРѕ.
       const nextIdle = pendingRef.current.find((p) => !busyBySessionRef.current[p.sessionId])
       if (nextIdle) queueMicrotask(() => drainRef.current(nextIdle.sessionId))
     }
@@ -2136,8 +1267,8 @@ function App(): React.ReactElement {
     })
   }
 
-  // Дополнение к текущему вопросу: прерываем генерацию и сразу отправляем
-  // новый текст — модель видит и первый вопрос, и уточнение в истории.
+  // Р”РѕРїРѕР»РЅРµРЅРёРµ Рє С‚РµРєСѓС‰РµРјСѓ РІРѕРїСЂРѕСЃСѓ: РїСЂРµСЂС‹РІР°РµРј РіРµРЅРµСЂР°С†РёСЋ Рё СЃСЂР°Р·Сѓ РѕС‚РїСЂР°РІР»СЏРµРј
+  // РЅРѕРІС‹Р№ С‚РµРєСЃС‚ вЂ” РјРѕРґРµР»СЊ РІРёРґРёС‚ Рё РїРµСЂРІС‹Р№ РІРѕРїСЂРѕСЃ, Рё СѓС‚РѕС‡РЅРµРЅРёРµ РІ РёСЃС‚РѕСЂРёРё.
   const interruptAndSend = async (): Promise<void> => {
     if (!activeId) return
     const content = draft
@@ -2150,7 +1281,7 @@ function App(): React.ReactElement {
     try {
       await api.sessionInterrupt(sid)
     } catch {
-      /* сессия уже завершилась */
+      /* СЃРµСЃСЃРёСЏ СѓР¶Рµ Р·Р°РІРµСЂС€РёР»Р°СЃСЊ */
     }
     await waitForIdle(sid)
     await sendMessage(sid, content, files, key)
@@ -2179,7 +1310,7 @@ function App(): React.ReactElement {
       const res = await api.speechTranscribe({ data: buf, mime: blob.type || 'audio/webm' })
       const text = res.text
       if (!text) {
-        appendSystemNotice(setChat, 'mic', 'Речь не распознана — попробуйте ещё раз.')
+        appendSystemNotice(setChat, 'mic', 'Р РµС‡СЊ РЅРµ СЂР°СЃРїРѕР·РЅР°РЅР° вЂ” РїРѕРїСЂРѕР±СѓР№С‚Рµ РµС‰С‘ СЂР°Р·.')
         return
       }
       setDraft((prev) => (prev ? `${prev} ${text}` : text))
@@ -2188,7 +1319,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'mic',
-        `Голосовой ввод: ${err instanceof Error ? err.message : String(err)}`
+        `Р“РѕР»РѕСЃРѕРІРѕР№ РІРІРѕРґ: ${err instanceof Error ? err.message : String(err)}`
       )
     } finally {
       setMicState('idle')
@@ -2203,7 +1334,7 @@ function App(): React.ReactElement {
     }
     if (micState !== 'idle') return
     if (!window.navigator.mediaDevices?.getUserMedia) {
-      appendSystemNotice(setChat, 'mic', 'Микрофон недоступен в этом окружении.')
+      appendSystemNotice(setChat, 'mic', 'РњРёРєСЂРѕС„РѕРЅ РЅРµРґРѕСЃС‚СѓРїРµРЅ РІ СЌС‚РѕРј РѕРєСЂСѓР¶РµРЅРёРё.')
       return
     }
     try {
@@ -2224,7 +1355,7 @@ function App(): React.ReactElement {
       rec.onerror = (): void => {
         stopMic()
         setMicState('idle')
-        appendSystemNotice(setChat, 'mic', 'Ошибка записи с микрофона.')
+        appendSystemNotice(setChat, 'mic', 'РћС€РёР±РєР° Р·Р°РїРёСЃРё СЃ РјРёРєСЂРѕС„РѕРЅР°.')
       }
       micRecorderRef.current = rec
       rec.start()
@@ -2235,7 +1366,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'mic',
-        `Не удалось получить доступ к микрофону: ${err instanceof Error ? err.message : String(err)}`
+        `РќРµ СѓРґР°Р»РѕСЃСЊ РїРѕР»СѓС‡РёС‚СЊ РґРѕСЃС‚СѓРї Рє РјРёРєСЂРѕС„РѕРЅСѓ: ${err instanceof Error ? err.message : String(err)}`
       )
     }
   }
@@ -2251,13 +1382,13 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'mdlerr',
-        `Не удалось сменить модель: ${err instanceof Error ? err.message : String(err)}`
+        `РќРµ СѓРґР°Р»РѕСЃСЊ СЃРјРµРЅРёС‚СЊ РјРѕРґРµР»СЊ: ${err instanceof Error ? err.message : String(err)}`
       )
     }
   }
 
   const running = engine?.state === 'running'
-  // Занятость активной сессии — остальные чаты продолжают работать.
+  // Р—Р°РЅСЏС‚РѕСЃС‚СЊ Р°РєС‚РёРІРЅРѕР№ СЃРµСЃСЃРёРё вЂ” РѕСЃС‚Р°Р»СЊРЅС‹Рµ С‡Р°С‚С‹ РїСЂРѕРґРѕР»Р¶Р°СЋС‚ СЂР°Р±РѕС‚Р°С‚СЊ.
   const activeBusy = activeId ? sessionBusy[activeId] === true : false
 
   const browserNavBtn: CSSProperties = {
@@ -2275,11 +1406,11 @@ function App(): React.ReactElement {
     flexShrink: 0
   }
   const stateLabels: Record<string, string> = {
-    stopped: 'Движок остановлен',
-    starting: 'Движок запускается…',
-    running: 'Движок запущен',
-    stopping: 'Движок останавливается…',
-    error: 'Ошибка движка'
+    stopped: 'Р”РІРёР¶РѕРє РѕСЃС‚Р°РЅРѕРІР»РµРЅ',
+    starting: 'Р”РІРёР¶РѕРє Р·Р°РїСѓСЃРєР°РµС‚СЃСЏвЂ¦',
+    running: 'Р”РІРёР¶РѕРє Р·Р°РїСѓС‰РµРЅ',
+    stopping: 'Р”РІРёР¶РѕРє РѕСЃС‚Р°РЅР°РІР»РёРІР°РµС‚СЃСЏвЂ¦',
+    error: 'РћС€РёР±РєР° РґРІРёР¶РєР°'
   }
   const activeSession = sessions.find((s) => s.id === activeId) ?? null
   const activeModel = sessionModels[activeId ?? ''] ?? activeSession?.model ?? settings.model
@@ -2306,10 +1437,10 @@ function App(): React.ReactElement {
     headerModelOptions.unshift(activeModel)
   }
   const engineStatusText = running
-    ? `Движок запущен · порт ${engine?.port ?? '?'}`
+    ? `Р”РІРёР¶РѕРє Р·Р°РїСѓС‰РµРЅ В· РїРѕСЂС‚ ${engine?.port ?? '?'}`
     : engine
-      ? stateLabels[engine.state] ?? `Состояние: ${engine.state}`
-      : 'Движок не запущен'
+      ? stateLabels[engine.state] ?? `РЎРѕСЃС‚РѕСЏРЅРёРµ: ${engine.state}`
+      : 'Р”РІРёР¶РѕРє РЅРµ Р·Р°РїСѓС‰РµРЅ'
 
   return (
     <div style={{ display: 'flex', height: '100vh', background: c.bg, color: c.text, fontFamily: 'system-ui, sans-serif', overflow: 'hidden' }}>
@@ -2327,7 +1458,7 @@ function App(): React.ReactElement {
         <div style={{ padding: '16px 16px 10px', display: 'flex', alignItems: 'center', gap: 10 }}>
           <img src={logoUrl} alt="MILUTTI" height={18} style={{ display: 'block', flexShrink: 0, width: 'auto' }} />
           <span style={{ fontSize: 18, fontWeight: 700, lineHeight: 1 }}>
-            MILUTTI<span style={{ fontSize: 10, verticalAlign: 'super' }}>®</span>
+            MILUTTI<span style={{ fontSize: 10, verticalAlign: 'super' }}>В®</span>
           </span>
         </div>
 
@@ -2341,7 +1472,7 @@ function App(): React.ReactElement {
           <span style={{ color: c.textSecondary, display: 'flex' }}>
             <IconPencil />
           </span>
-          Новый чат
+          РќРѕРІС‹Р№ С‡Р°С‚
         </button>
 
         <div
@@ -2356,12 +1487,12 @@ function App(): React.ReactElement {
             color: c.textSecondary
           }}
         >
-          ПРОЕКТЫ
+          РџР РћР•РљРўР«
           <button
             onClick={() => {
               void addProject()
             }}
-            title="Добавить папку проекта"
+            title="Р”РѕР±Р°РІРёС‚СЊ РїР°РїРєСѓ РїСЂРѕРµРєС‚Р°"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -2382,7 +1513,7 @@ function App(): React.ReactElement {
         <div>
           {projects.length === 0 && (
             <div style={{ padding: '2px 16px 6px', fontSize: 12.5, color: c.textSecondary }}>
-              Папок ещё нет — добавьте через «+»
+              РџР°РїРѕРє РµС‰С‘ РЅРµС‚ вЂ” РґРѕР±Р°РІСЊС‚Рµ С‡РµСЂРµР· В«+В»
             </div>
           )}
           {projects.map((p) => {
@@ -2437,7 +1568,7 @@ function App(): React.ReactElement {
                   onClick={() => {
                     void renameProject(p)
                   }}
-                  title="Переименовать проект"
+                  title="РџРµСЂРµРёРјРµРЅРѕРІР°С‚СЊ РїСЂРѕРµРєС‚"
                   style={{
                     border: 'none',
                     background: 'transparent',
@@ -2454,7 +1585,7 @@ function App(): React.ReactElement {
                   onClick={() => {
                     void removeProject(p.id)
                   }}
-                  title="Убрать проект из списка"
+                  title="РЈР±СЂР°С‚СЊ РїСЂРѕРµРєС‚ РёР· СЃРїРёСЃРєР°"
                   style={{
                     border: 'none',
                     background: 'transparent',
@@ -2465,7 +1596,7 @@ function App(): React.ReactElement {
                     flexShrink: 0
                   }}
                 >
-                  ×
+                  Г—
                 </button>
               </div>
             )
@@ -2484,13 +1615,13 @@ function App(): React.ReactElement {
             color: c.textSecondary
           }}
         >
-          ЧАТЫ{activeProject ? ` · ${activeProject.name}` : ''}
+          Р§РђРўР«{activeProject ? ` В· ${activeProject.name}` : ''}
           <button
             onClick={() => {
               void createSession()
             }}
             disabled={!running}
-            title="Новый чат"
+            title="РќРѕРІС‹Р№ С‡Р°С‚"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -2511,7 +1642,7 @@ function App(): React.ReactElement {
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {sessions.length === 0 && (
             <div style={{ padding: '6px 16px', fontSize: 12.5, color: c.textSecondary }}>
-              {running ? 'Чатов пока нет' : 'Движок запускается…'}
+              {running ? 'Р§Р°С‚РѕРІ РїРѕРєР° РЅРµС‚' : 'Р”РІРёР¶РѕРє Р·Р°РїСѓСЃРєР°РµС‚СЃСЏвЂ¦'}
             </div>
           )}
           {sessions.map((s) => {
@@ -2574,7 +1705,7 @@ function App(): React.ReactElement {
                   onClick={() => {
                     void renameChat(s.id, s.title)
                   }}
-                  title="Переименовать чат"
+                  title="РџРµСЂРµРёРјРµРЅРѕРІР°С‚СЊ С‡Р°С‚"
                   style={{
                     border: 'none',
                     background: 'transparent',
@@ -2591,7 +1722,7 @@ function App(): React.ReactElement {
                   onClick={() => {
                     void deleteChat(s.id)
                   }}
-                  title="Удалить чат"
+                  title="РЈРґР°Р»РёС‚СЊ С‡Р°С‚"
                   style={{
                     border: 'none',
                     background: 'transparent',
@@ -2602,7 +1733,7 @@ function App(): React.ReactElement {
                     flexShrink: 0
                   }}
                 >
-                  ×
+                  Г—
                 </button>
               </div>
             )
@@ -2626,17 +1757,17 @@ function App(): React.ReactElement {
                 flexShrink: 0
               }}
             >
-              С
+              РЎ
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 600 }}>Локальный движок</span>
+              <span style={{ fontSize: 12.5, fontWeight: 600 }}>Р›РѕРєР°Р»СЊРЅС‹Р№ РґРІРёР¶РѕРє</span>
               <span style={{ fontSize: 11, color: c.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {status || engineStatusText}
               </span>
             </div>
             <button
               onClick={() => setView(view === 'browser' ? 'chat' : 'browser')}
-              title="Встроенный браузер"
+              title="Р’СЃС‚СЂРѕРµРЅРЅС‹Р№ Р±СЂР°СѓР·РµСЂ"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -2655,7 +1786,7 @@ function App(): React.ReactElement {
             </button>
             <button
               onClick={() => setView(view === 'settings' ? 'chat' : 'settings')}
-              title="Настройки"
+              title="РќР°СЃС‚СЂРѕР№РєРё"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -2677,7 +1808,7 @@ function App(): React.ReactElement {
         <div
           role="separator"
           aria-orientation="vertical"
-          title="Потяните, чтобы изменить ширину панели"
+          title="РџРѕС‚СЏРЅРёС‚Рµ, С‡С‚РѕР±С‹ РёР·РјРµРЅРёС‚СЊ С€РёСЂРёРЅСѓ РїР°РЅРµР»Рё"
           onPointerDown={startSidebarResize}
           style={{
             position: 'absolute',
@@ -2738,7 +1869,7 @@ function App(): React.ReactElement {
           }}
         >
           <span style={{ fontSize: 15, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {activeSession?.title ?? 'Новый чат'}
+            {activeSession?.title ?? 'РќРѕРІС‹Р№ С‡Р°С‚'}
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             <div
@@ -2811,7 +1942,7 @@ function App(): React.ReactElement {
                 void changeProvider(e.target.value as ProviderId)
               }}
               disabled={providerSwitching}
-              title="Провайдер LLM"
+              title="РџСЂРѕРІР°Р№РґРµСЂ LLM"
               style={{
                 border: `1px solid ${c.border}`,
                 borderRadius: 8,
@@ -2838,7 +1969,7 @@ function App(): React.ReactElement {
                 void changeSessionModel(e.target.value)
               }}
               disabled={!activeId || providerSwitching}
-              title="Модель этого чата"
+              title="РњРѕРґРµР»СЊ СЌС‚РѕРіРѕ С‡Р°С‚Р°"
               style={{
                 border: `1px solid ${c.border}`,
                 borderRadius: 8,
@@ -2859,7 +1990,7 @@ function App(): React.ReactElement {
             </select>
             <button
               onClick={() => applyTheme(theme === 'dark' ? 'light' : 'dark', true)}
-              title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+              title={theme === 'dark' ? 'РЎРІРµС‚Р»Р°СЏ С‚РµРјР°' : 'РўС‘РјРЅР°СЏ С‚РµРјР°'}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -2887,9 +2018,9 @@ function App(): React.ReactElement {
           <div style={{ maxWidth: 860, margin: '0 auto', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
             {chat.length === 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', paddingTop: 120, gap: 8 }}>
-                <span style={{ fontSize: 15, fontWeight: 600 }}>{activeSession ? 'Начните беседу' : 'Выберите сессию слева'}</span>
+                <span style={{ fontSize: 15, fontWeight: 600 }}>{activeSession ? 'РќР°С‡РЅРёС‚Рµ Р±РµСЃРµРґСѓ' : 'Р’С‹Р±РµСЂРёС‚Рµ СЃРµСЃСЃРёСЋ СЃР»РµРІР°'}</span>
                 <span style={{ fontSize: 13, color: c.textSecondary }}>
-                  {activeSession ? 'Напишите сообщение ассистенту ниже' : 'Или создайте новую через «Новый чат»'}
+                  {activeSession ? 'РќР°РїРёС€РёС‚Рµ СЃРѕРѕР±С‰РµРЅРёРµ Р°СЃСЃРёСЃС‚РµРЅС‚Сѓ РЅРёР¶Рµ' : 'РР»Рё СЃРѕР·РґР°Р№С‚Рµ РЅРѕРІСѓСЋ С‡РµСЂРµР· В«РќРѕРІС‹Р№ С‡Р°С‚В»'}
                 </span>
               </div>
             )}
@@ -2931,7 +2062,7 @@ function App(): React.ReactElement {
                         {entry.attachments && entry.attachments.length > 0 && (
                           <AttachmentStrip attachments={entry.attachments} c={c} />
                         )}
-                        <RichText text={entry.content || '…'} onOpenUrl={openInBrowser} linkColor={c.accent} />
+                        <RichText text={entry.content || 'вЂ¦'} onOpenUrl={openInBrowser} linkColor={c.accent} />
                       </div>
                       {entry.queued && (
                         <span
@@ -2944,7 +2075,7 @@ function App(): React.ReactElement {
                             marginTop: 4
                           }}
                         >
-                          в очереди
+                          РІ РѕС‡РµСЂРµРґРё
                         </span>
                       )}
                       {timeLine}
@@ -2981,7 +2112,7 @@ function App(): React.ReactElement {
                     if (tc) return <ToolCallChip tool={tc.tool} raw={entry.content} c={c} />
                     return (
                       <RichText
-                        text={entry.content || '…'}
+                        text={entry.content || 'вЂ¦'}
                         onOpenUrl={openInBrowser}
                         linkColor={c.accent}
                         style={{ whiteSpace: 'pre-wrap' }}
@@ -3005,7 +2136,7 @@ function App(): React.ReactElement {
           {showJumpButton && (
             <button
               onClick={scrollToBottom}
-              title="Перейти к последнему сообщению"
+              title="РџРµСЂРµР№С‚Рё Рє РїРѕСЃР»РµРґРЅРµРјСѓ СЃРѕРѕР±С‰РµРЅРёСЋ"
               style={{
                 position: 'absolute',
                 right: 24,
@@ -3021,7 +2152,7 @@ function App(): React.ReactElement {
                 boxShadow: '0 2px 8px rgba(0,0,0,0.18)'
               }}
             >
-              ↓
+              в†“
             </button>
           )}
         </div>
@@ -3074,7 +2205,7 @@ function App(): React.ReactElement {
                   e.preventDefault()
                 }
               }}
-              placeholder={activeId ? 'Сообщение для ассистента…' : 'Сначала выберите или создайте сессию'}
+              placeholder={activeId ? 'РЎРѕРѕР±С‰РµРЅРёРµ РґР»СЏ Р°СЃСЃРёСЃС‚РµРЅС‚Р°вЂ¦' : 'РЎРЅР°С‡Р°Р»Р° РІС‹Р±РµСЂРёС‚Рµ РёР»Рё СЃРѕР·РґР°Р№С‚Рµ СЃРµСЃСЃРёСЋ'}
               disabled={!activeId}
               style={{
                 border: 'none',
@@ -3149,7 +2280,7 @@ function App(): React.ReactElement {
                               whiteSpace: 'nowrap'
                             }}
                           >
-                            {a.name ?? 'файл'}
+                            {a.name ?? 'С„Р°Р№Р»'}
                           </span>
                         </div>
                       )}
@@ -3157,7 +2288,7 @@ function App(): React.ReactElement {
                         onClick={() =>
                           setAttachments((prev) => prev.filter((_, idx) => idx !== i))
                         }
-                        title="Убрать"
+                        title="РЈР±СЂР°С‚СЊ"
                         style={{
                           position: 'absolute',
                           top: -6,
@@ -3174,7 +2305,7 @@ function App(): React.ReactElement {
                           padding: 0
                         }}
                       >
-                        ×
+                        Г—
                       </button>
                     </div>
                   )
@@ -3186,7 +2317,7 @@ function App(): React.ReactElement {
                 <button
                   onClick={() => fileInputRef.current?.click()}
                   disabled={!activeId || activeBusy}
-                  title="Прикрепить файл"
+                  title="РџСЂРёРєСЂРµРїРёС‚СЊ С„Р°Р№Р»"
                   style={{
                     width: 26,
                     height: 26,
@@ -3203,7 +2334,7 @@ function App(): React.ReactElement {
                     cursor: activeId && !activeBusy ? 'pointer' : 'default'
                   }}
                 >
-                  ＋
+                  пј‹
                 </button>
                 <input
                   ref={fileInputRef}
@@ -3223,12 +2354,12 @@ function App(): React.ReactElement {
                   }}
                 >
                   {activeBusy
-                    ? 'Ассистент отвечает · Enter — в очередь, Ctrl+Enter — прервать и отправить'
+                    ? 'РђСЃСЃРёСЃС‚РµРЅС‚ РѕС‚РІРµС‡Р°РµС‚ В· Enter вЂ” РІ РѕС‡РµСЂРµРґСЊ, Ctrl+Enter вЂ” РїСЂРµСЂРІР°С‚СЊ Рё РѕС‚РїСЂР°РІРёС‚СЊ'
                     : micState === 'recording'
-                      ? 'Говорите… нажмите микрофон ещё раз, чтобы завершить'
+                      ? 'Р“РѕРІРѕСЂРёС‚РµвЂ¦ РЅР°Р¶РјРёС‚Рµ РјРёРєСЂРѕС„РѕРЅ РµС‰С‘ СЂР°Р·, С‡С‚РѕР±С‹ Р·Р°РІРµСЂС€РёС‚СЊ'
                       : micState === 'transcribing'
-                        ? 'Распознаю речь…'
-                        : 'Enter — отправить, Shift+Enter — новая строка'}
+                        ? 'Р Р°СЃРїРѕР·РЅР°СЋ СЂРµС‡СЊвЂ¦'
+                        : 'Enter вЂ” РѕС‚РїСЂР°РІРёС‚СЊ, Shift+Enter вЂ” РЅРѕРІР°СЏ СЃС‚СЂРѕРєР°'}
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -3237,7 +2368,7 @@ function App(): React.ReactElement {
                     {(draft.trim() || attachments.length > 0) && (
                       <button
                         onClick={() => void interruptAndSend()}
-                        title="Прервать текущий ответ и отправить этот текст"
+                        title="РџСЂРµСЂРІР°С‚СЊ С‚РµРєСѓС‰РёР№ РѕС‚РІРµС‚ Рё РѕС‚РїСЂР°РІРёС‚СЊ СЌС‚РѕС‚ С‚РµРєСЃС‚"
                         style={{
                           display: 'flex',
                           alignItems: 'center',
@@ -3252,7 +2383,7 @@ function App(): React.ReactElement {
                           cursor: 'pointer'
                         }}
                       >
-                        Прервать и отправить
+                        РџСЂРµСЂРІР°С‚СЊ Рё РѕС‚РїСЂР°РІРёС‚СЊ
                       </button>
                     )}
                     <button
@@ -3272,7 +2403,7 @@ function App(): React.ReactElement {
                       }}
                     >
                       <IconStop />
-                      Стоп
+                      РЎС‚РѕРї
                     </button>
                   </>
                 )}
@@ -3281,10 +2412,10 @@ function App(): React.ReactElement {
                   disabled={!activeId || activeBusy}
                   title={
                     micState === 'recording'
-                      ? 'Остановить запись'
+                      ? 'РћСЃС‚Р°РЅРѕРІРёС‚СЊ Р·Р°РїРёСЃСЊ'
                       : micState === 'transcribing'
-                        ? 'Распознаю речь…'
-                        : 'Голосовой ввод'
+                        ? 'Р Р°СЃРїРѕР·РЅР°СЋ СЂРµС‡СЊвЂ¦'
+                        : 'Р“РѕР»РѕСЃРѕРІРѕР№ РІРІРѕРґ'
                   }
                   style={{
                     width: 34,
@@ -3306,7 +2437,7 @@ function App(): React.ReactElement {
                 <button
                   onClick={() => void send()}
                   disabled={!activeId || (!draft.trim() && attachments.length === 0)}
-                  title={activeBusy ? 'Добавить в очередь' : 'Отправить'}
+                  title={activeBusy ? 'Р”РѕР±Р°РІРёС‚СЊ РІ РѕС‡РµСЂРµРґСЊ' : 'РћС‚РїСЂР°РІРёС‚СЊ'}
                   style={{
                     width: 34,
                     height: 34,
@@ -3355,7 +2486,7 @@ function App(): React.ReactElement {
           <div
             role="separator"
             aria-orientation="vertical"
-            title="Потяните, чтобы изменить ширину браузера"
+            title="РџРѕС‚СЏРЅРёС‚Рµ, С‡С‚РѕР±С‹ РёР·РјРµРЅРёС‚СЊ С€РёСЂРёРЅСѓ Р±СЂР°СѓР·РµСЂР°"
             onPointerDown={startBrowserResize}
             style={{
               position: 'absolute',
@@ -3380,33 +2511,33 @@ function App(): React.ReactElement {
           >
             <button
               onClick={() => setView('chat')}
-              title="Закрыть браузер"
+              title="Р—Р°РєСЂС‹С‚СЊ Р±СЂР°СѓР·РµСЂ"
               style={{ ...browserNavBtn, width: 26, height: 26, fontSize: 18 }}
             >
-              ×
+              Г—
             </button>
             <button
               onClick={() => void api.browserBack()}
               disabled={!browserCanBack}
-              title="Назад"
+              title="РќР°Р·Р°Рґ"
               style={{ ...browserNavBtn, width: 26, height: 26, opacity: browserCanBack ? 1 : 0.4, cursor: browserCanBack ? 'pointer' : 'default' }}
             >
-              ‹
+              вЂ№
             </button>
             <button
               onClick={() => void api.browserForward()}
               disabled={!browserCanForward}
-              title="Вперёд"
+              title="Р’РїРµСЂС‘Рґ"
               style={{ ...browserNavBtn, width: 26, height: 26, opacity: browserCanForward ? 1 : 0.4, cursor: browserCanForward ? 'pointer' : 'default' }}
             >
-              ›
+              вЂє
             </button>
             <button
               onClick={() => void api.browserReload()}
-              title="Обновить"
+              title="РћР±РЅРѕРІРёС‚СЊ"
               style={{ ...browserNavBtn, width: 26, height: 26 }}
             >
-              ↻
+              в†»
             </button>
             <input
               value={addressDraft}
@@ -3423,7 +2554,7 @@ function App(): React.ReactElement {
                   navigateBrowser(addressDraft)
                 }
               }}
-              placeholder="Адрес сайта"
+              placeholder="РђРґСЂРµСЃ СЃР°Р№С‚Р°"
               style={{
                 flex: 1,
                 minWidth: 0,
@@ -3439,10 +2570,10 @@ function App(): React.ReactElement {
             />
             <button
               onClick={() => navigateBrowser(addressDraft)}
-              title="Перейти"
+              title="РџРµСЂРµР№С‚Рё"
               style={{ ...browserNavBtn, width: 26, height: 26 }}
             >
-              →
+              в†’
             </button>
           </div>
           <div ref={browserHostRef} style={{ flex: 1, minHeight: 0, background: c.bg }} />
@@ -3460,7 +2591,7 @@ function App(): React.ReactElement {
                 flexShrink: 0
               }}
             >
-              {browserLoading ? 'Загрузка…' : browserTitle}
+              {browserLoading ? 'Р—Р°РіСЂСѓР·РєР°вЂ¦' : browserTitle}
             </div>
           )}
         </section>
