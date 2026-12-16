@@ -4,7 +4,9 @@ import {
   PROVIDER_INFO,
   assessComplexity,
   buildFallbackChain,
-  normalizeBrowserUrl
+  normalizeBrowserUrl,
+  readVersioned,
+  PERSISTENCE_SCHEMA_VERSION
 } from '../packages/shared/src/index'
 import { chooseAutoModel } from '../apps/desktop/src/renderer/src/lib/modelSelection'
 
@@ -34,6 +36,19 @@ describe('normalizeBrowserUrl', () => {
 
   it('returns empty string for blank input', () => {
     expect(normalizeBrowserUrl('   ')).toBe('')
+  })
+})
+
+describe('readVersioned', () => {
+  it('reads data from a versioned envelope', () => {
+    expect(
+      readVersioned({ schemaVersion: PERSISTENCE_SCHEMA_VERSION, settings: { provider: 'groq' } }, 'settings')
+    ).toEqual({ provider: 'groq' })
+  })
+
+  it('returns undefined for legacy format so caller can fall back', () => {
+    expect(readVersioned({ provider: 'groq' }, 'settings')).toBeUndefined()
+    expect(readVersioned(null, 'settings')).toBeUndefined()
   })
 })
 

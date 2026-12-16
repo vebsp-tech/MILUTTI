@@ -15,6 +15,8 @@
 | 6. Видимость сообщений в очереди | ✅ | `ChatEntry.queued`, бейдж «в очереди», снимается при отправке/получении ответа |
 | 7. Несколько чатов одновременно | ✅ | Занятость по сессиям (`busyBySessionRef`, `sessionBusy`) вместо глобального `busy`; сообщения фоновых сессий не попадают в активный чат |
 | Индикатор «Думаю…» + мысли | ✅ | `SessionEvent` типа `reasoning` из `message.part.updated` (opencode), отображение в `TypingIndicator` с авто-скобкой и сбросом на новом шаге |
+| Этап 4. Supervisor движка | ✅ | `engine.onCrash()` при неожиданом `exit` дочернего процесса; в main — перезапуск с экспоненциальной задержкой (до 30 с), сброс попыток после успеха, запрет при выходе из приложения |
+| Этап 5. Персистентность | ✅ | `atomicWriteJson()` (tmp + `rename`), обёртка `{ schemaVersion, settings/projects }`, чтение legacy-формата через `readVersioned()`; тесты на чтение обёртки |
 
 Проверки: `pnpm typecheck`, `pnpm test`, `pnpm --filter @milutti/desktop build` — проходят.
 

@@ -321,6 +321,20 @@ export function assessComplexity(text: string, attachmentCount: number): Complex
   return { complex: score >= 5, score }
 }
 
+/** Версия формата персистентных файлов (settings.json / projects.json). */
+export const PERSISTENCE_SCHEMA_VERSION = 2
+
+/**
+ * Читает данные из версионированной обёртки. Возвращает undefined для
+ * legacy-формата без schemaVersion — вызывающий решает, как его читать.
+ */
+export function readVersioned<T>(raw: unknown, key: string): T | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.schemaVersion !== 'number' || !(key in obj)) return undefined
+  return obj[key] as T
+}
+
 /** Добавляет https:// к адресу без схемы. Чистая функция для тестов. */
 export function normalizeBrowserUrl(raw: string): string {
   const value = String(raw ?? '').trim()

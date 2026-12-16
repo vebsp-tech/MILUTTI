@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, WebContentsView } from 'electron'
-import { copyFile, mkdir, readdir, readFile, writeFile } from 'fs/promises'
+import { copyFile, mkdir, readdir, readFile, rename, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { basename, join } from 'path'
 import {
@@ -17,7 +17,9 @@ import {
   type SettingsSaveResult,
   type BrowserBounds,
   type BrowserState,
-  normalizeBrowserUrl
+  normalizeBrowserUrl,
+  readVersioned,
+  PERSISTENCE_SCHEMA_VERSION
 } from '@milutti/shared'
 import { OpencodeEngine, parseModelRef } from '@milutti/engine'
 import { checkForUpdates, downloadUpdate, initUpdater, installUpdate } from './updater'
@@ -33,6 +35,40 @@ try {
 }
 
 const engine = new OpencodeEngine()
+
+// ── Supervisor: автоперезапуск движка после падения дочернего процесса ──
+type EngineStartOptions = Parameters<OpencodeEngine['start']>[0]
+let lastEngineOptions: EngineStartOptions | undefined
+let restartTimer: ReturnType<typeof setTimeout> | undefined
+let restartAttempts = 0
+let isQuitting = false
+
+function rememberEngineOptions(options: EngineStartOptions): void {
+  lastEngineOptions = options
+}
+
+function scheduleEngineRestart(): void {
+  if (isQuitting || restartTimer || !lastEngineOptions) return
+  const delay = Math.min(30_000, 1000 * 2 ** restartAttempts)
+  restartAttempts += 1
+  restartTimer = setTimeout(() => {
+    restartTimer = undefined
+    void (async () => {
+      if (isQuitting || !lastEngineOptions) return
+      try {
+        await engine.start(lastEngineOptions)
+        applyFallbackChain(await loadSettings())
+        restartAttempts = 0
+        console.log('[engine] restarted after crash')
+      } catch (err) {
+        console.error('[engine] restart after crash failed:', err)
+        scheduleEngineRestart()
+      }
+    })()
+  }, delay)
+}
+
+engine.onCrash(() => scheduleEngineRestart())
 
 type ThemeMode = 'light' | 'dark'
 
@@ -73,6 +109,23 @@ function createWriteQueue() {
 const settingsWrites = createWriteQueue()
 const projectsWrites = createWriteQueue()
 
+/**
+ * Атомарная запись JSON: сначала tmp-файл, затем rename. Если процесс упадёт
+ * посередине, основной файл останется прежним и читаемым.
+ */
+async function atomicWriteJson(file: string, data: unknown): Promise<void> {
+  const dir = app.getPath('userData')
+  await mkdir(dir, { recursive: true })
+  const tmp = join(dir, `.${basename(file)}.tmp-${process.pid}-${Date.now()}`)
+  await writeFile(tmp, JSON.stringify(data, null, 2), 'utf8')
+  try {
+    await rename(tmp, file)
+  } catch (err) {
+    await writeFile(file, JSON.stringify(data, null, 2), 'utf8').catch(() => {})
+    throw err
+  }
+}
+
 interface ProjectStore {
   projects: ProjectInfo[]
 }
@@ -88,7 +141,8 @@ async function loadProjects(): Promise<ProjectInfo[]> {
   try {
     const raw = await readFile(projectsFile(), 'utf8')
     const parsed = JSON.parse(raw) as ProjectStore
-    projectsCache = Array.isArray(parsed.projects) ? parsed.projects : []
+    const versioned = readVersioned<ProjectInfo[]>(parsed, 'projects')
+    projectsCache = versioned ?? (Array.isArray(parsed.projects) ? parsed.projects : [])
   } catch {
     projectsCache = []
   }
@@ -98,8 +152,10 @@ async function loadProjects(): Promise<ProjectInfo[]> {
 /** Низкоуровневая запись. Вызывать только внутри projectsWrites.run(). */
 async function saveProjects(list: ProjectInfo[]): Promise<void> {
   projectsCache = list
-  await mkdir(app.getPath('userData'), { recursive: true })
-  await writeFile(projectsFile(), JSON.stringify({ projects: list }, null, 2), 'utf8')
+  await atomicWriteJson(projectsFile(), {
+    schemaVersion: PERSISTENCE_SCHEMA_VERSION,
+    projects: list
+  })
 }
 
 function settingsFile(): string {
@@ -216,7 +272,10 @@ async function loadSettings(): Promise<AppSettings> {
   if (settingsCache) return settingsCache
   try {
     const raw = (await readFile(settingsFile(), 'utf8')).replace(/^\uFEFF/, '')
-    settingsCache = normalizeSettings(JSON.parse(raw) as Partial<AppSettings>)
+    const parsed = JSON.parse(raw) as Partial<AppSettings>
+    settingsCache = normalizeSettings(
+      readVersioned<Partial<AppSettings>>(parsed, 'settings') ?? parsed
+    )
   } catch {
     settingsCache = normalizeSettings(undefined)
   }
@@ -229,8 +288,10 @@ function saveSettings(next: AppSettings): Promise<AppSettings> {
     const incoming: AppSettings = { ...next, apiKeys: { ...prev.apiKeys, ...next.apiKeys } }
     const normalized = normalizeSettings(incoming)
     settingsCache = normalized
-    await mkdir(app.getPath('userData'), { recursive: true })
-    await writeFile(settingsFile(), JSON.stringify(normalized, null, 2), 'utf8')
+    await atomicWriteJson(settingsFile(), {
+      schemaVersion: PERSISTENCE_SCHEMA_VERSION,
+      settings: normalized
+    })
     return normalized
   })
 }
@@ -590,8 +651,11 @@ app.whenReady().then(async () => {
     if (engine.state() === 'running') return engineStatusPayload()
     try {
       const s = await loadSettings()
-      await engine.start(engineOptionsFromSettings(s))
+      const opts = engineOptionsFromSettings(s)
+      rememberEngineOptions(opts)
+      await engine.start(opts)
       applyFallbackChain(s)
+      restartAttempts = 0
     } catch (err) {
       console.error('[engine] start failed:', err)
     }
@@ -705,8 +769,11 @@ app.whenReady().then(async () => {
       }
       if (wasRunning) {
         try {
-          await engine.start(engineOptionsFromSettings(saved))
+          const opts = engineOptionsFromSettings(saved)
+          rememberEngineOptions(opts)
+          await engine.start(opts)
           applyFallbackChain(saved)
+          restartAttempts = 0
         } catch (err) {
           console.error('[engine] restart after settings save failed:', err)
           return {
@@ -790,10 +857,13 @@ app.whenReady().then(async () => {
 
   const bootSettings = await loadSettings()
   applyLaunchOnStartup(bootSettings.launchOnStartup)
-  void engine.start(engineOptionsFromSettings(bootSettings)).then(
+  const bootOptions = engineOptionsFromSettings(bootSettings)
+  rememberEngineOptions(bootOptions)
+  void engine.start(bootOptions).then(
     (handle) => {
       console.log(`[engine] auto-started on port ${handle.port}`)
       applyFallbackChain(bootSettings)
+      restartAttempts = 0
     },
     (err) => {
       console.error('[engine] auto-start failed:', err)
@@ -812,6 +882,8 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', async (e) => {
+  isQuitting = true
+  if (restartTimer) clearTimeout(restartTimer)
   if (engine.state() === 'running' || engine.state() === 'starting') {
     e.preventDefault()
     try {

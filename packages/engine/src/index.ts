@@ -71,6 +71,7 @@ const MAX_TRACKED_MESSAGES = 2000
 interface RunningServer {
   url: string
   close(): void
+  onExit(handler: () => void): void
 }
 
 function waitForServer(
@@ -240,6 +241,9 @@ async function spawnServer(options: {
               url,
               close: () => {
                 killProcessTree(proc)
+              },
+              onExit: (handler) => {
+                proc.once('exit', handler)
               },
             }
           }
@@ -539,12 +543,14 @@ class AsyncMutex {
 export class OpencodeEngine implements EngineLike {
   private currentState: EngineLifecycleState = 'stopped'
   private cwd = process.cwd()
-  private server: { url: string; close(): void } | undefined
+  private server: RunningServer | undefined
   private client: OpencodeClient | undefined
   private port: number | undefined
   private password: string | undefined
   private readonly lifecycle = new AsyncMutex()
   private readonly listeners = new Set<(event: SessionEvent) => void>()
+  private readonly crashListeners = new Set<() => void>()
+  private intentionalStop = true
   private readonly messages = new Map<string, TrackedMessage>()
   private pumpTask: Promise<void> | undefined
   private pumpController: AbortController | undefined
@@ -587,6 +593,14 @@ export class OpencodeEngine implements EngineLike {
     }
   }
 
+  /** Срабатывает, если дочерний процесс умер не по нашей инициативе. */
+  onCrash(listener: () => void): () => void {
+    this.crashListeners.add(listener)
+    return () => {
+      this.crashListeners.delete(listener)
+    }
+  }
+
   async start(options: EngineOptions): Promise<EngineHandle> {
     return this.lifecycle.runExclusive(() => this.startLocked(options))
   }
@@ -597,6 +611,7 @@ export class OpencodeEngine implements EngineLike {
     }
     this.currentState = 'starting'
     this.cwd = options.cwd
+    this.intentionalStop = false
     try {
       const binary = findBinaryPath(options.binaryPath)
       if (!binary) {
@@ -621,6 +636,23 @@ export class OpencodeEngine implements EngineLike {
           : []),
         defaultModel: options.defaultModel,
         proxyUrl: options.proxyUrl,
+      })
+      const server = this.server
+      server.onExit(() => {
+        if (this.intentionalStop || this.currentState !== 'running') return
+        this.currentState = 'error'
+        this.emit({
+          type: 'error',
+          sessionId: '',
+          error: 'Движок неожиданно завершился — выполняется перезапуск…'
+        })
+        for (const listener of [...this.crashListeners]) {
+          try {
+            listener()
+          } catch (err) {
+            console.error('[engine] crash listener failed:', err)
+          }
+        }
       })
       this.client = createOpencodeClient({
         baseUrl: this.server.url,
@@ -652,6 +684,7 @@ export class OpencodeEngine implements EngineLike {
       return
     }
     this.currentState = 'stopping'
+    this.intentionalStop = true
     const controller = this.pumpController
     this.pumpController = undefined
     controller?.abort()
