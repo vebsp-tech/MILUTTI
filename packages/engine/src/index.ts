@@ -556,6 +556,8 @@ export class OpencodeEngine implements EngineLike {
   private pumpController: AbortController | undefined
   private defaultModelRef: { providerID: string; id: string } | undefined
   private lastErrorSignature = new Map<string, string>()
+  private readonly reasoningBySession = new Map<string, string>()
+  private readonly busySessions = new Set<string>()
   private fallbackChain: string[] = []
   private readonly fallbackCursorBySession = new Map<string, number>()
   private fallbackEnabled = false
@@ -1223,21 +1225,11 @@ export class OpencodeEngine implements EngineLike {
   }
 
   private handleEvent(ev: V2Event): void {
-    const type = ev.type as string
+    // Не приводим к string: TypeScript обязательно проверит, что каждый case
+    // существует в V2Event — это ловит опечатки в именах событий на этапе сборки.
+    const type = ev.type
     const data = (ev as { data?: Record<string, unknown> }).data ?? {}
     switch (type) {
-      case 'session.inbox.enqueued': {
-        const sessionId = (data.sessionID as string) ?? ''
-        if (sessionId && this.resendingBySession.has(sessionId)) return
-        const messageID = (data.inboxID as string) ?? ''
-        const item = data.item as { payload?: { text?: string } } | undefined
-        if (!messageID) return
-        const tracked = this.ensureTracked(messageID, 'user')
-        this.ensurePart(tracked, messageID)
-        this.setPart(tracked, messageID, item?.payload?.text ?? '', false)
-        this.emitText(sessionId, messageID, tracked, Date.now())
-        return
-      }
       case 'session.next.prompted': {
         const sessionId = (data.sessionID as string) ?? ''
         if (sessionId && this.resendingBySession.has(sessionId)) return
@@ -1250,9 +1242,6 @@ export class OpencodeEngine implements EngineLike {
         this.emitText(sessionId, messageID, tracked, Date.now())
         return
       }
-      case 'session.text.started':
-      case 'session.text.delta':
-      case 'session.text.ended':
       case 'session.next.text.started':
       case 'session.next.text.delta':
       case 'session.next.text.ended': {
@@ -1293,17 +1282,6 @@ export class OpencodeEngine implements EngineLike {
         }
         return
       }
-      case 'session.renamed': {
-        const sessionId = (data.sessionID as string) ?? ''
-        const title = data.title as string | undefined
-        if (!sessionId || !title) return
-        this.emit({
-          type: 'title',
-          sessionId,
-          title,
-        })
-        return
-      }
       case 'session.updated': {
         const sessionId = (data.sessionID as string) ?? ''
         const info = data.info as
@@ -1336,46 +1314,72 @@ export class OpencodeEngine implements EngineLike {
         })
         return
       }
-      case 'session.execution.succeeded': {
-        this.emit({
-          type: 'status',
-          sessionId: (data.sessionID as string) ?? '',
-          busy: false,
-        })
+      case 'session.status': {
+        const sessionId = (data.sessionID as string) ?? ''
+        if (!sessionId) return
+        const status = data.status as { type?: string } | undefined
+        const busy = status?.type === 'busy' || status?.type === 'retry'
+        if (busy) {
+          const wasBusy = this.busySessions.has(sessionId)
+          this.busySessions.add(sessionId)
+          if (!wasBusy && status?.type === 'busy') {
+            this.lastErrorSignature.delete(sessionId)
+            // Новый заход = новые размышления: сбрасываем накопленный текст.
+            this.reasoningBySession.delete(sessionId)
+            this.emit({ type: 'reasoning', sessionId, text: '' })
+            this.emit({ type: 'status', sessionId, busy: true })
+          }
+        } else if (this.busySessions.delete(sessionId)) {
+          this.lastErrorSignature.delete(sessionId)
+          this.emit({ type: 'status', sessionId, busy: false })
+        }
         return
       }
-      case 'session.execution.started': {
+      case 'session.idle': {
         const sessionId = (data.sessionID as string) ?? ''
+        if (!sessionId || !this.busySessions.delete(sessionId)) return
         this.lastErrorSignature.delete(sessionId)
-        // Новый заход = новые размышления: сбрасываем накопленный текст.
-        if (sessionId) this.emit({ type: 'reasoning', sessionId, text: '' })
-        this.emit({
-          type: 'status',
-          sessionId,
-          busy: true,
-        })
+        this.emit({ type: 'status', sessionId, busy: false })
         return
       }
       case 'message.part.updated': {
-        // opencode отдаёт reasoning как часть сообщения, а не как text.delta.
+        // opencode отдаёт reasoning как часть сообщения (V2: ev.data.part).
         const props = (
           ev as {
-            properties?: {
+            data?: {
               part?: { type?: string; text?: string; sessionID?: string }
             }
           }
-        ).properties
+        ).data
         const part = props?.part
         if (part?.type !== 'reasoning' || !part.sessionID) return
-        this.emit({
-          type: 'reasoning',
-          sessionId: part.sessionID,
-          text: typeof part.text === 'string' ? part.text : '',
-        })
+        const text = typeof part.text === 'string' ? part.text : ''
+        this.reasoningBySession.set(part.sessionID, text)
+        this.emit({ type: 'reasoning', sessionId: part.sessionID, text })
         return
       }
-      case 'session.step.failed':
-      case 'session.execution.failed':
+      case 'session.next.reasoning.started':
+      case 'session.next.reasoning.delta':
+      case 'session.next.reasoning.ended': {
+        const sessionId = (data.sessionID as string) ?? ''
+        if (!sessionId) return
+        if (type.endsWith('started')) {
+          this.reasoningBySession.delete(sessionId)
+          this.emit({ type: 'reasoning', sessionId, text: '' })
+          return
+        }
+        if (typeof data.delta === 'string') {
+          const next = (this.reasoningBySession.get(sessionId) ?? '') + data.delta
+          this.reasoningBySession.set(sessionId, next)
+          this.emit({ type: 'reasoning', sessionId, text: next })
+          return
+        }
+        if (typeof data.text === 'string') {
+          this.reasoningBySession.set(sessionId, data.text)
+          this.emit({ type: 'reasoning', sessionId, text: data.text })
+        }
+        return
+      }
       case 'session.next.step.failed':
       case 'session.error': {
         const sessionId = (data.sessionID as string) ?? ''

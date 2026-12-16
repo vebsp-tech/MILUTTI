@@ -18,6 +18,8 @@
 | Этап 4. Supervisor движка | ✅ | `engine.onCrash()` при неожиданом `exit` дочернего процесса; в main — перезапуск с экспоненциальной задержкой (до 30 с), сброс попыток после успеха, запрет при выходе из приложения |
 | Этап 5. Персистентность | ✅ | `atomicWriteJson()` (tmp + `rename`), обёртка `{ schemaVersion, settings/projects }`, чтение legacy-формата через `readVersioned()`; тесты на чтение обёртки |
 | Этап 3. Delta-протокол | ✅ | События `message-start`/`message-delta`/`message-end`: движок шлёт только приращение, renderer дописывает в найденную запись; финальная санитизация markdown один раз на `message-end` |
+| Индикатор «Думаю…» | ✅ (исправлено) | Движок слушал несуществующие `session.execution.*`; переведено на реальные V2-события `session.status` / `session.idle`, `switch` типизирован `V2Event['type']` (опечатки ловит TS). Размышления читаются из `ev.data.part` и `session.next.reasoning.*`. Тесты на включение/выключение busy и накопление мыслей |
+| UX: поиск и экспорт | ✅ | Поиск по заголовкам чатов в сайдбаре; выгрузка текущей переписки в Markdown кнопкой в шапке чата |
 
 Проверки: `pnpm typecheck`, `pnpm test`, `pnpm --filter @milutti/desktop build` — проходят.
 

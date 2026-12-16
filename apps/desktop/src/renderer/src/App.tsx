@@ -90,6 +90,7 @@ function App(): React.ReactElement {
   const [draft, setDraft] = useState('')
   const [attachments, setAttachments] = useState<SessionAttachment[]>([])
   const [chat, setChat] = useState<ChatEntry[]>([])
+  const [chatSearch, setChatSearch] = useState('')
   const [sessionBusy, setSessionBusy] = useState<Record<string, boolean>>({})
   const [sessionAnswered, setSessionAnswered] = useState<Record<string, boolean>>({})
   const [sessionThoughts, setSessionThoughts] = useState<Record<string, string>>({})
@@ -1391,6 +1392,32 @@ function App(): React.ReactElement {
   // Занятость активной сессии — остальные чаты продолжают работать.
   const activeBusy = activeId ? sessionBusy[activeId] === true : false
 
+  const chatSearchNorm = chatSearch.trim().toLowerCase()
+  const filteredSessions = chatSearchNorm
+    ? sessions.filter((s) => s.title.toLowerCase().includes(chatSearchNorm))
+    : sessions
+
+  /** Выгружает текущую переписку в файл Markdown. */
+  const exportChat = (): void => {
+    const title = activeSession?.title ?? 'Чат MILUTTI'
+    const lines: string[] = [`# ${title}`, '']
+    for (const entry of chat) {
+      if (entry.role === 'system') continue
+      const who = entry.role === 'user' ? 'Вы' : 'MILUTTI'
+      const time = new Date(entry.ts).toLocaleString('ru-RU')
+      lines.push(`### ${who} · ${time}`, '', entry.content, '')
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${title.replace(/[^\w\u0400-\u04FF-]+/g, '_') || 'chat'}.md`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
   const browserNavBtn: CSSProperties = {
     display: 'flex',
     alignItems: 'center',
@@ -1639,13 +1666,35 @@ function App(): React.ReactElement {
           </button>
         </div>
 
+        <div style={{ padding: '0 8px 8px' }}>
+          <input
+            value={chatSearch}
+            onChange={(e) => setChatSearch(e.target.value)}
+            placeholder="Поиск по чатам…"
+            spellCheck={false}
+            style={{
+              width: 'calc(100% - 4px)',
+              margin: '0 2px',
+              boxSizing: 'border-box',
+              border: `1px solid ${c.border}`,
+              borderRadius: 8,
+              background: c.inputBg,
+              color: c.text,
+              fontSize: 12.5,
+              fontFamily: 'inherit',
+              padding: '6px 10px',
+              outline: 'none'
+            }}
+          />
+        </div>
+
         <div style={{ flex: 1, overflowY: 'auto' }}>
-          {sessions.length === 0 && (
+          {filteredSessions.length === 0 && (
             <div style={{ padding: '6px 16px', fontSize: 12.5, color: c.textSecondary }}>
-              {running ? 'Чатов пока нет' : 'Движок запускается…'}
+              {chatSearchNorm ? 'Ничего не найдено' : running ? 'Чатов пока нет' : 'Движок запускается…'}
             </div>
           )}
-          {sessions.map((s) => {
+          {filteredSessions.map((s) => {
             const selected = s.id === activeId
             const sBusy = sessionBusy[s.id] === true
             const sAnswered = !sBusy && sessionAnswered[s.id] === true
@@ -1988,6 +2037,29 @@ function App(): React.ReactElement {
                 </option>
               ))}
             </select>
+            <button
+              onClick={exportChat}
+              disabled={!activeId || chat.length === 0}
+              title="Экспорт чата в Markdown"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 30,
+                height: 30,
+                borderRadius: 8,
+                border: `1px solid ${c.border}`,
+                background: 'transparent',
+                color: activeId && chat.length > 0 ? c.textSecondary : c.disabledIcon,
+                cursor: activeId && chat.length > 0 ? 'pointer' : 'default'
+              }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </button>
             <button
               onClick={() => applyTheme(theme === 'dark' ? 'light' : 'dark', true)}
               title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
