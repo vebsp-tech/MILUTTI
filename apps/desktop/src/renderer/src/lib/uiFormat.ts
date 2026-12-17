@@ -12,6 +12,11 @@ export function isFreeModel(model: string): boolean {
   return model.endsWith(':free')
 }
 
+/** Форматирует остаток баланса в рублях. */
+export function formatBalance(value: number): string {
+  return `${value.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`
+}
+
 export function formatRelativeTime(iso: string | undefined, now: number): string {
   if (!iso) return ''
   const ts = Date.parse(iso)

@@ -4,12 +4,11 @@ import {
   DEFAULT_SETTINGS,
   FALLBACK_CHAIN,
   BILLING_INFO,
-  AUTOMATION_INFO,
   PROVIDER_INFO,
   assessComplexity,
   buildFallbackChain,
   type AppSettings,
-  type AutomationMode,
+  type BalanceResult,
   type BillingMode,
   type EngineStatus,
   type IpcApi,
@@ -59,15 +58,21 @@ import {
 import { appendSystemNotice, type ChatEntry, type PendingItem } from './lib/chat'
 import {
   attachmentMime,
+  formatBalance,
   formatMessageTime,
   formatRelativeTime,
-  freeOptionStyle,
-  isFreeModel,
   isImageMime,
   mimeLabel,
   modelShortLabel,
   parseRawToolJson
 } from './lib/uiFormat'
+import { playAnswerSound, primeSound } from './lib/sound'
+import {
+  recallActiveProject,
+  recallLastChat,
+  rememberActiveProject,
+  rememberLastChat
+} from './lib/lastChat'
 import logoUrl from '../assets/logo.png'
 
 declare global {
@@ -84,6 +89,36 @@ if (!api) {
 
 function App(): React.ReactElement {
   const [status, setStatus] = useState('')
+  const [balance, setBalance] = useState<BalanceResult | null>(null)
+  const balanceRefreshRef = useRef<() => void>(() => {})
+  balanceRefreshRef.current = (): void => {
+    void api.balanceGet()
+      .then(setBalance)
+      .catch(() => setBalance({ ok: false, error: 'Не удалось получить баланс' }))
+  }
+  useEffect(() => {
+    balanceRefreshRef.current()
+    const timer = setInterval(() => balanceRefreshRef.current(), 60000)
+    return () => clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    // Браузер разрешает звук только после действия пользователя.
+    const prime = (): void => {
+      primeSound()
+      window.removeEventListener('pointerdown', prime)
+      window.removeEventListener('keydown', prime)
+    }
+    window.addEventListener('pointerdown', prime)
+    window.addEventListener('keydown', prime)
+    return () => {
+      window.removeEventListener('pointerdown', prime)
+      window.removeEventListener('keydown', prime)
+    }
+  }, [])
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false)
+  useEffect(() => {
+    void api.adminStatus().then(setIsSuperAdmin).catch(() => setIsSuperAdmin(false))
+  }, [])
   const [engine, setEngine] = useState<EngineStatus | null>(null)
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -122,10 +157,8 @@ function App(): React.ReactElement {
   const [settingsNotice, setSettingsNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const [sessionModels, setSessionModels] = useState<Record<string, string>>({})
   const [dynamicModels, setDynamicModels] = useState<ModelInfo[]>([])
-  const [providerSwitching, setProviderSwitching] = useState(false)
   const [billing, setBilling] = useState<BillingMode>(DEFAULT_SETTINGS.billing)
   const [pendingQueue, setPendingQueue] = useState<PendingItem[]>([])
-  const [automation, setAutomation] = useState<AutomationMode>(DEFAULT_SETTINGS.automation)
   const [toggleSwitching, setToggleSwitching] = useState(false)
   const [update, setUpdate] = useState<UpdateStatus>({ state: 'idle' })
   const [updateDismissed, setUpdateDismissed] = useState(false)
@@ -149,6 +182,9 @@ function App(): React.ReactElement {
   const autoScrollRef = useRef(true)
   const activeIdRef = useRef<string | null>(null)
   activeIdRef.current = activeId
+  // Захватываем проект до запуска эффектов: эффект сохранения ещё не успел
+  // перезаписать сохранённое значение при монтировании.
+  const initialProjectIdRef = useRef<string | null>(recallActiveProject())
   const draftRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const pendingRef = useRef<PendingItem[]>([])
@@ -254,6 +290,16 @@ function App(): React.ReactElement {
   }, [])
 
   useEffect(() => {
+    if (!activeId) return
+    rememberLastChat(activeProject?.id ?? null, activeId)
+    rememberLastChat(null, activeId)
+  }, [activeId, activeProject])
+
+  useEffect(() => {
+    rememberActiveProject(activeProject?.id ?? null)
+  }, [activeProject])
+
+  useEffect(() => {
     if (engine && engine.state !== 'running' && engine.state !== 'stopped') {
       const t = setInterval(() => {
         void (async () => {
@@ -285,15 +331,17 @@ function App(): React.ReactElement {
         })
       }
     } catch {
-      /* engine may be restarting */
+      /* движок может перезапускаться */
     }
   }, [engine?.state, activeProject?.id, activeProject?.path])
 
-  const refreshProjects = useCallback(async (): Promise<void> => {
+  const refreshProjects = useCallback(async (): Promise<ProjectInfo[]> => {
     try {
-      setProjects(await api.projectList())
+      const list = await api.projectList()
+      setProjects(list)
+      return list
     } catch {
-      /* ignore */
+      return []
     }
   }, [])
 
@@ -331,7 +379,7 @@ function App(): React.ReactElement {
           setSessionModels((prev) => ({ ...prev, [id]: m }))
         }
       } catch {
-        /* engine may be restarting */
+        /* движок может перезапускаться */
       }
     },
     [activeProject?.path]
@@ -362,7 +410,10 @@ function App(): React.ReactElement {
         })
       }
       if (list.length > 0) {
-        await selectChatRef.current?.(list[0].id)
+        // Восстанавливаем последний чат проекта, а не первый попавшийся.
+        const saved = recallLastChat(p?.id ?? null)
+        const target = list.find((s) => s.id === saved) ?? list[0]
+        await selectChatRef.current?.(target.id)
       } else {
         const info = await api.sessionCreate(`Новый чат ${new Date().toLocaleTimeString()}`, p?.path)
         setSessions([info])
@@ -371,7 +422,7 @@ function App(): React.ReactElement {
         setChat([])
       }
     } catch {
-      /* engine not ready yet */
+      /* движок ещё не готов */
     }
   }, [])
 
@@ -396,11 +447,10 @@ function App(): React.ReactElement {
         setSettings(s)
         setSettingsDraft(s)
         setBilling(s.billing ?? DEFAULT_SETTINGS.billing)
-        setAutomation(s.automation ?? DEFAULT_SETTINGS.automation)
         setSettingsLoaded(true)
         saved = s
       } catch {
-        /* keep defaults */
+        /* оставляем значения по умолчанию */
       }
       const catalog = await refreshCatalog()
       if (saved) {
@@ -416,12 +466,17 @@ function App(): React.ReactElement {
               setSettingsDraft(res.settings)
             }
           } catch {
-            /* keep old model */
+            /* оставляем прежнюю модель */
           }
         }
       }
-      await refreshProjects()
-      await openProject(null)
+      const projectList = await refreshProjects()
+      const savedProjectId = initialProjectIdRef.current
+      const restoredProject =
+        savedProjectId !== null
+          ? projectList.find((x) => x.id === savedProjectId) ?? null
+          : null
+      await openProject(restoredProject)
     })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -549,10 +604,16 @@ function App(): React.ReactElement {
           })
           busyBySessionRef.current[sid] = true
         } else {
+          const wasBusy = busyBySessionRef.current[sid] === true
           setSessionAnswered((prev) =>
             prev[sid] === true ? prev : { ...prev, [sid]: true }
           )
           delete busyBySessionRef.current[sid]
+          if (wasBusy) {
+            playAnswerSound(() => {
+              void api.soundPlay().catch(() => {})
+            })
+          }
           const waiter = idleWaitersRef.current.get(sid)
           idleWaitersRef.current.delete(sid)
           waiter?.()
@@ -754,6 +815,7 @@ function App(): React.ReactElement {
         setStatus(
           st.state === 'running' ? `Движок запущен (порт ${st.port ?? '?'})` : 'Движок остановлен'
         )
+        balanceRefreshRef.current()
       } else {
         setSettingsNotice({
           kind: 'err',
@@ -782,76 +844,9 @@ function App(): React.ReactElement {
     setSettingsNotice(null)
   }
 
-  const changeProvider = async (p: ProviderId): Promise<void> => {
-    if (p === settings.provider || providerSwitching) return
-    const meta = PROVIDER_INFO[p]
-    const needsKey = meta.envKey !== ''
-    const storedKey = settings.apiKeys[p] ?? ''
-    if (needsKey && !storedKey) {
-      setSettingsDraft((prev) => ({ ...prev, provider: settings.provider, model: settings.model }))
-      appendSystemNotice(
-        setChat,
-        'pswkey',
-        `Для провайдера «${meta.label}» нужен свой API-ключ, а сохранённый ключ относится к «${PROVIDER_INFO[settings.provider].label}». Откройте Настройки (шестерёнка внизу слева), выберите провайдера и введите его ключ — после сохранения он переключится автоматически.`
-      )
-      return
-    }
-    const prevSettings = settings
-    const prevDraft = settingsDraft
-    setProviderSwitching(true)
-    setSettingsDraft((prev) => ({
-      ...prev,
-      provider: p,
-      model: PROVIDER_INFO[p].models[0] ?? prev.model
-    }))
-    try {
-      const res = await api.settingsSave({
-        ...settings,
-        provider: p,
-        apiKey: settings.apiKeys[p] ?? '',
-        model: PROVIDER_INFO[p].models[0] ?? settings.model
-      })
-      if (res.ok) {
-        setSettings(res.settings)
-        setSettingsDraft(res.settings)
-        await refreshCatalog()
-        if (activeId) {
-          try {
-            await api.sessionModelSet(activeId, res.settings.model)
-          } catch {
-            setSessionModels((m) => ({ ...m, [activeId]: res.settings.model }))
-          }
-        }
-        setSettingsNotice(null)
-      } else {
-        setSettings(prevSettings)
-        setSettingsDraft(prevDraft)
-        appendSystemNotice(
-          setChat,
-          'pswerr',
-          `Не удалось сменить провайдера: ${res.error ?? 'неизвестно'}`
-        )
-      }
-    } catch (err) {
-      setSettings(prevSettings)
-      setSettingsDraft(prevDraft)
-      appendSystemNotice(
-        setChat,
-        'pswerr',
-        `Не удалось сменить провайдера: ${err instanceof Error ? err.message : String(err)}`
-      )
-    } finally {
-      setProviderSwitching(false)
-    }
-  }
-
-  const applyToggles = async (
-    nextBilling: BillingMode,
-    nextAutomation: AutomationMode
-  ): Promise<boolean> => {
+  const applyBilling = async (nextBilling: BillingMode): Promise<boolean> => {
     if (toggleSwitching) return false
     const prevBilling = billing
-    const prevAutomation = automation
     const prevSettings = settings
     const prevDraft = settingsDraft
     setToggleSwitching(true)
@@ -861,15 +856,9 @@ function App(): React.ReactElement {
       PROVIDER_INFO[freeProvider].chainModel ?? PROVIDER_INFO[freeProvider].models[0]
     let targetProvider: ProviderId
     let targetModel: string
-    if (nextBilling === billing) {
-      targetProvider = settings.provider
-      targetModel = settings.model
-    } else if (nextBilling === 'paid') {
+    if (nextBilling === 'paid') {
       targetProvider = 'proxyapi'
-      targetModel =
-        PROVIDER_INFO.proxyapi.models.includes(settings.model) && (settings.apiKeys.proxyapi ?? '').trim()
-          ? settings.model
-          : PROVIDER_INFO.proxyapi.chainModel ?? PROVIDER_INFO.proxyapi.models[0]
+      targetModel = PROVIDER_INFO.proxyapi.chainModel ?? PROVIDER_INFO.proxyapi.models[0]
     } else {
       const currentProvider = settings.model.slice(
         0,
@@ -891,7 +880,7 @@ function App(): React.ReactElement {
       const res = await api.settingsSave({
         ...settings,
         billing: nextBilling,
-        automation: nextAutomation,
+        automation: 'auto',
         provider: targetProvider,
         apiKey: (settings.apiKeys[targetProvider] ?? ''),
         model: targetModel
@@ -900,14 +889,14 @@ function App(): React.ReactElement {
         setSettings(res.settings)
         setSettingsDraft(res.settings)
         setBilling(nextBilling)
-        setAutomation(nextAutomation)
         const chain = nextBilling === 'paid' ? [] : buildFallbackChain(res.settings.apiKeys)
         try {
           await api.sessionFallbackSet(chain)
         } catch {
-          /* main applied it already */
+          /* main уже применил настройку */
         }
         await refreshCatalog()
+        balanceRefreshRef.current()
         if (activeId) {
           try {
             await api.sessionModelSet(activeId, res.settings.model)
@@ -918,7 +907,6 @@ function App(): React.ReactElement {
         return true
       }
       setBilling(prevBilling)
-      setAutomation(prevAutomation)
       setSettings(prevSettings)
       setSettingsDraft(prevDraft)
       appendSystemNotice(
@@ -929,7 +917,6 @@ function App(): React.ReactElement {
       return false
     } catch (err) {
       setBilling(prevBilling)
-      setAutomation(prevAutomation)
       setSettings(prevSettings)
       setSettingsDraft(prevDraft)
       appendSystemNotice(
@@ -949,16 +936,11 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'togglekey',
-        '«Платно» работает через платного провайдера Milutti. Добавьте ключ PROXYAPI_API_KEY в Настройках (шестерёнка внизу слева), чтобы включить.'
+        '«Платно» работает через ProxyAPI (proxyapi.ru). Добавьте ключ PROXYAPI_API_KEY в Настройках (шестерёнка внизу слева), чтобы включить.'
       )
       return
     }
-    await applyToggles(next, automation)
-  }
-
-  const switchAutomation = async (next: AutomationMode): Promise<void> => {
-    if (next === automation || toggleSwitching) return
-    await applyToggles(billing, next)
+    await applyBilling(next)
   }
 
   const refreshCatalog = async (): Promise<ModelInfo[]> => {
@@ -1061,7 +1043,7 @@ function App(): React.ReactElement {
         }
       }
     } catch {
-      /* rename failed */
+      /* переименование не удалось */
     }
   }
 
@@ -1165,9 +1147,7 @@ function App(): React.ReactElement {
     busyBySessionRef.current[sessionId] = true
     setSessionBusy((prev) => ({ ...prev, [sessionId]: true }))
     try {
-      if (automation === 'auto') {
-        await applyAutoModel(sessionId, content, files.length)
-      }
+      await applyAutoModel(sessionId, content, files.length)
       await api.sessionSend(sessionId, content, files)
     } catch (err) {
       appendSystemNotice(
@@ -1218,8 +1198,8 @@ function App(): React.ReactElement {
     content: string,
     fileCount: number
   ): Promise<void> => {
-    const { complex } = assessComplexity(content, fileCount)
-    const target = chooseAutoModel(settings, billing, complex)
+    const { score } = assessComplexity(content, fileCount)
+    const target = chooseAutoModel(settings, billing, score)
     if (!target) return
     const current = sessionModels[sessionId] ?? settings.model
     if (current === target) return
@@ -1227,7 +1207,7 @@ function App(): React.ReactElement {
       await api.sessionModelSet(sessionId, target)
       setSessionModels((m) => ({ ...m, [sessionId]: target }))
     } catch {
-      /* keep current model if switch failed */
+      /* оставляем текущую модель, если переключение не удалось */
     }
   }
 
@@ -1293,7 +1273,7 @@ function App(): React.ReactElement {
     try {
       await api.sessionInterrupt(activeId)
     } catch {
-      /* session may be finished already */
+      /* сессия могла уже завершиться */
     }
   }
 
@@ -1372,22 +1352,6 @@ function App(): React.ReactElement {
     }
   }
 
-  const changeSessionModel = async (model: string): Promise<void> => {
-    if (!activeId || !model) return
-    const prev = sessionModels[activeId] ?? settings.model
-    setSessionModels((m) => ({ ...m, [activeId]: model }))
-    try {
-      await api.sessionModelSet(activeId, model)
-    } catch (err) {
-      setSessionModels((m) => ({ ...m, [activeId]: prev }))
-      appendSystemNotice(
-        setChat,
-        'mdlerr',
-        `Не удалось сменить модель: ${err instanceof Error ? err.message : String(err)}`
-      )
-    }
-  }
-
   const running = engine?.state === 'running'
   // Занятость активной сессии — остальные чаты продолжают работать.
   const activeBusy = activeId ? sessionBusy[activeId] === true : false
@@ -1440,29 +1404,6 @@ function App(): React.ReactElement {
     error: 'Ошибка движка'
   }
   const activeSession = sessions.find((s) => s.id === activeId) ?? null
-  const activeModel = sessionModels[activeId ?? ''] ?? activeSession?.model ?? settings.model
-  const headerProvider: ProviderId = providerSwitching ? settingsDraft.provider : settings.provider
-  const staticHeaderModels: ModelInfo[] = (PROVIDER_INFO[headerProvider]?.models ?? []).map((m) => ({
-    id: m,
-    label: modelShortLabel(m),
-    providerID: headerProvider
-  }))
-  const headerModels = [
-    ...staticHeaderModels,
-    ...dynamicModels.filter(
-      (m) => m.providerID === headerProvider && !staticHeaderModels.some((s) => s.id === m.id)
-    )
-  ]
-  const headerModelOptions = headerModels
-    .map((m) => m.id)
-    .sort((a, b) => {
-      const af = a.endsWith(':free') ? 0 : 1
-      const bf = b.endsWith(':free') ? 0 : 1
-      return af - bf || a.localeCompare(b)
-    })
-  if (activeModel && !headerModelOptions.includes(activeModel)) {
-    headerModelOptions.unshift(activeModel)
-  }
   const engineStatusText = running
     ? `Движок запущен · порт ${engine?.port ?? '?'}`
     : engine
@@ -1811,7 +1752,21 @@ function App(): React.ReactElement {
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>Локальный движок</span>
               <span style={{ fontSize: 11, color: c.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {status || engineStatusText}
+                <span
+                  onClick={() => openInBrowser('https://console.proxyapi.ru/billing')}
+                  title={
+                    balance && !balance.ok
+                      ? `Баланс недоступен: ${balance.error}. Нажмите, чтобы открыть консоль`
+                      : 'Нажмите, чтобы открыть консоль ProxyAPI'
+                  }
+                  style={{ cursor: 'pointer' }}
+                >
+                  {balance?.ok
+                    ? `Баланс: ${formatBalance(balance.balance)}${balance.budget ? ` · бюджет ${formatBalance(balance.budget.limit)}` : ''}`
+                    : balance
+                      ? 'Баланс: недоступно'
+                      : status || engineStatusText}
+                </span>
               </span>
             </div>
             <button
@@ -1896,6 +1851,12 @@ function App(): React.ReactElement {
             busy={settingsBusy}
             notice={settingsNotice}
             engineState={engine?.state ?? 'stopped'}
+            isSuperAdmin={isSuperAdmin}
+            onTestSound={() => {
+              playAnswerSound(() => {
+                void api.soundPlay().catch(() => {})
+              })
+            }}
             onDraftChange={setSettingsDraft}
             onPickProvider={pickProvider}
             onSave={() => {
@@ -1928,115 +1889,47 @@ function App(): React.ReactElement {
                 borderRadius: 8,
                 overflow: 'hidden'
               }}
-              title={`${BILLING_INFO[billing].hint}. ${AUTOMATION_INFO[automation].hint}`}
+              title={BILLING_INFO[billing].hint}
             >
-              {(['paid', 'free'] as BillingMode[]).map((id) => (
-                <button
-                  key={id}
-                  onClick={() => {
-                    void switchBilling(id)
-                  }}
-                  disabled={toggleSwitching || providerSwitching}
-                  title={BILLING_INFO[id].hint}
-                  style={{
-                    border: 'none',
-                    padding: '5px 12px',
-                    fontSize: 12,
-                    fontFamily: 'inherit',
-                    cursor: toggleSwitching || providerSwitching ? 'default' : 'pointer',
-                    background: billing === id ? c.accent : c.inputBg,
-                    color: billing === id ? '#fff' : c.textSecondary,
-                    fontWeight: billing === id ? 600 : 400
-                  }}
-                >
-                  {BILLING_INFO[id].label}
-                </button>
-              ))}
+              <button
+                onClick={() => {
+                  void switchBilling('paid')
+                }}
+                disabled={toggleSwitching}
+                title={BILLING_INFO.paid.hint}
+                style={{
+                  border: 'none',
+                  padding: '5px 12px',
+                  fontSize: 12,
+                  fontFamily: 'inherit',
+                  cursor: toggleSwitching ? 'default' : 'pointer',
+                  background: billing === 'paid' ? c.accent : c.inputBg,
+                  color: billing === 'paid' ? '#fff' : c.textSecondary,
+                  fontWeight: billing === 'paid' ? 600 : 400
+                }}
+              >
+                {BILLING_INFO.paid.label}
+              </button>
+              <button
+                onClick={() => {
+                  void switchBilling('free')
+                }}
+                disabled={toggleSwitching}
+                title={BILLING_INFO.free.hint}
+                style={{
+                  border: 'none',
+                  padding: '5px 12px',
+                  fontSize: 12,
+                  fontFamily: 'inherit',
+                  cursor: toggleSwitching ? 'default' : 'pointer',
+                  background: billing === 'free' ? c.accent : c.inputBg,
+                  color: billing === 'free' ? '#fff' : c.textSecondary,
+                  fontWeight: billing === 'free' ? 600 : 400
+                }}
+              >
+                {BILLING_INFO.free.label}
+              </button>
             </div>
-            <div
-              style={{
-                display: 'flex',
-                border: `1px solid ${c.border}`,
-                borderRadius: 8,
-                overflow: 'hidden'
-              }}
-              title={AUTOMATION_INFO[automation].hint}
-            >
-              {(['auto', 'manual'] as AutomationMode[]).map((id) => (
-                <button
-                  key={id}
-                  onClick={() => {
-                    void switchAutomation(id)
-                  }}
-                  disabled={toggleSwitching || providerSwitching}
-                  title={AUTOMATION_INFO[id].hint}
-                  style={{
-                    border: 'none',
-                    padding: '5px 12px',
-                    fontSize: 12,
-                    fontFamily: 'inherit',
-                    cursor: toggleSwitching || providerSwitching ? 'default' : 'pointer',
-                    background: automation === id ? c.accent : c.inputBg,
-                    color: automation === id ? '#fff' : c.textSecondary,
-                    fontWeight: automation === id ? 600 : 400
-                  }}
-                >
-                  {AUTOMATION_INFO[id].label}
-                </button>
-              ))}
-            </div>
-            <select
-              value={headerProvider}
-              onChange={(e) => {
-                void changeProvider(e.target.value as ProviderId)
-              }}
-              disabled={providerSwitching}
-              title="Провайдер LLM"
-              style={{
-                border: `1px solid ${c.border}`,
-                borderRadius: 8,
-                background: c.inputBg,
-                color: c.text,
-                fontSize: 12,
-                fontFamily: 'inherit',
-                padding: '5px 8px',
-                outline: 'none',
-                maxWidth: 220
-              }}
-            >
-              {(Object.keys(PROVIDER_INFO) as ProviderId[])
-                .filter((id) => id === settings.provider || (settings.apiKeys[id] ?? '').trim().length > 0)
-                .map((id) => (
-                  <option key={id} value={id}>
-                    {PROVIDER_INFO[id].label}
-                  </option>
-                ))}
-            </select>
-            <select
-              value={activeModel}
-              onChange={(e) => {
-                void changeSessionModel(e.target.value)
-              }}
-              disabled={!activeId || providerSwitching}
-              title="Модель этого чата"
-              style={{
-                border: `1px solid ${c.border}`,
-                borderRadius: 8,
-                background: c.inputBg,
-                color: c.text,
-                fontSize: 12,
-                fontFamily: 'inherit',
-                padding: '5px 8px',
-                outline: 'none',
-                maxWidth: 260
-              }}
-            >
-              {headerModelOptions.map((m) => (
-                <option key={m} value={m} style={isFreeModel(m) ? freeOptionStyle(c) : undefined}>
-                  {modelShortLabel(m)}
-                </option>
-              ))}
-            </select>
             <button
               onClick={exportChat}
               disabled={!activeId || chat.length === 0}

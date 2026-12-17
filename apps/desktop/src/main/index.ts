@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, WebContentsView } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, WebContentsView } from 'electron'
 import { copyFile, mkdir, readdir, readFile, rename, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { basename, join } from 'path'
@@ -177,11 +177,11 @@ async function migrateLegacyUserData(): Promise<void> {
       try {
         await copyFile(from, to)
       } catch {
-        /* best effort per file */
+        /* стараемся обработать каждый файл по отдельности */
       }
     }
   } catch {
-    /* legacy dir unreadable — nothing to migrate */
+    /* старый каталог недоступен — мигрировать нечего */
   }
 }
 
@@ -196,31 +196,26 @@ function normalizeAccentColor(value: unknown): string {
 }
 
 function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
-  const provider: ProviderId =
+  const parsedProvider: ProviderId =
     raw?.provider && raw.provider in PROVIDER_INFO ? raw.provider : DEFAULT_SETTINGS.provider
-  const meta = PROVIDER_INFO[provider]
   const rawMode = (raw as { mode?: string } | undefined)?.mode
   let billing: BillingMode
-  let automation: AutomationMode
-  if (
-    (raw?.billing === 'paid' || raw?.billing === 'free') &&
-    (raw?.automation === 'auto' || raw?.automation === 'manual')
-  ) {
+  if (raw?.billing === 'paid' || raw?.billing === 'free') {
     billing = raw.billing
-    automation = raw.automation
   } else if (rawMode === 'advanced') {
     billing = 'paid'
-    automation = 'manual'
   } else if (rawMode === 'standard') {
     billing = 'free'
-    automation = 'manual'
   } else if (rawMode === 'auto') {
-    billing = provider === 'proxyapi' || provider === 'openai' ? 'paid' : 'free'
-    automation = 'auto'
+    billing = parsedProvider === 'proxyapi' ? 'paid' : 'free'
   } else {
     billing = DEFAULT_SETTINGS.billing
-    automation = DEFAULT_SETTINGS.automation
   }
+  // Ручного выбора моделей больше нет: бесплатные модели переключаются сами.
+  const automation: AutomationMode = 'auto'
+  // Платный режим работает только на hy4-flash через ProxyAPI, выбор модели недоступен.
+  const provider: ProviderId = billing === 'paid' ? 'proxyapi' : parsedProvider
+  const meta = PROVIDER_INFO[provider]
   const storedKeys: Partial<Record<ProviderId, string>> = {}
   const rawKeys = raw?.apiKeys
   if (rawKeys && typeof rawKeys === 'object') {
@@ -236,9 +231,11 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
     if (!storedKeys[id] && process.env[envName]) storedKeys[id] = process.env[envName] as string
   }
   const model =
-    typeof raw?.model === 'string' && raw.model.trim()
-      ? raw.model.trim()
-      : meta.models[0] ?? DEFAULT_SETTINGS.model
+    billing === 'paid'
+      ? PROVIDER_INFO.proxyapi.chainModel ?? PROVIDER_INFO.proxyapi.models[0]
+      : typeof raw?.model === 'string' && raw.model.trim()
+        ? raw.model.trim()
+        : meta.models[0] ?? DEFAULT_SETTINGS.model
   const proxyUrl = typeof raw?.proxyUrl === 'string' ? raw.proxyUrl.trim() : ''
   const launchOnStartup = raw?.launchOnStartup === true
   const accentColor = normalizeAccentColor(raw?.accentColor)
@@ -701,14 +698,34 @@ app.whenReady().then(async () => {
     engine.setFallbackChain(Array.isArray(chain) ? chain : [], chain.length > 0)
   })
   ipcMain.handle(IPC.ModelList, () => engine.listModels())
+  ipcMain.handle(IPC.BalanceGet, async () => {
+    const key = ((await loadSettings()).apiKeys.proxyapi ?? '').trim()
+    if (!key) return { ok: false, error: 'Нет ключа ProxyAPI' }
+    try {
+      const res = await fetch('https://api.proxyapi.ru/proxyapi/balance', {
+        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(10000)
+      })
+      const data = (await res.json().catch(() => null)) as {
+        balance?: number
+        budget?: { limit: number; used: number }
+        detail?: string
+      } | null
+      if (!res.ok || typeof data?.balance !== 'number') {
+        return { ok: false, error: data?.detail ?? `HTTP ${res.status}` }
+      }
+      return { ok: true, balance: data.balance, budget: data.budget }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
 
   ipcMain.handle(
     IPC.SpeechTranscribe,
     async (_e, audio: { data: ArrayBuffer; mime: string }): Promise<{ text: string }> => {
       const s = await loadSettings()
       const candidates: Array<{ provider: ProviderId; baseUrl: string; model: string }> = [
-        { provider: 'groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' },
-        { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'whisper-1' }
+        { provider: 'groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' }
       ]
       for (const cand of candidates) {
         const key = s.apiKeys[cand.provider] || (cand.provider === s.provider ? s.apiKey : '') || process.env[PROVIDER_INFO[cand.provider].envKey] || ''
@@ -730,7 +747,7 @@ app.whenReady().then(async () => {
         const json = (await res.json()) as { text?: string }
         return { text: (json.text ?? '').trim() }
       }
-      throw new Error('Нет ключа Groq или OpenAI — голосовой ввод недоступен')
+      throw new Error('Нет ключа Groq — голосовой ввод недоступен')
     }
   )
 
@@ -848,6 +865,14 @@ app.whenReady().then(async () => {
   ipcMain.handle(IPC.BrowserReload, () => {
     browserView?.webContents.reload()
   })
+
+  // Скрытый доступ суперадмина: включается локальным файлом-маркером в каталоге данных.
+  ipcMain.handle(IPC.AdminStatus, () =>
+    process.env.MILUTTI_SUPER_ADMIN === '1' ||
+    existsSync(join(app.getPath('userData'), 'super-admin'))
+  )
+  // Резервный звук на случай, если Web Audio в рендерере недоступен.
+  ipcMain.handle(IPC.SoundPlay, () => shell.beep())
 
   engine.onEvent((event) => {
     for (const win of BrowserWindow.getAllWindows()) {

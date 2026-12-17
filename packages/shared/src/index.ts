@@ -14,6 +14,7 @@ export const IPC = {
   SessionFallbackSet: 'session:fallback:set',
   SessionEvents: 'session:events',
   ModelList: 'model:list',
+  BalanceGet: 'balance:get',
   ProjectList: 'project:list',
   ProjectAdd: 'project:add',
   ProjectRemove: 'project:remove',
@@ -34,7 +35,9 @@ export const IPC = {
   BrowserForward: 'browser:forward',
   BrowserReload: 'browser:reload',
   BrowserBounds: 'browser:bounds',
-  BrowserEvents: 'browser:events'
+  BrowserEvents: 'browser:events',
+  AdminStatus: 'admin:status',
+  SoundPlay: 'sound:play'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -94,6 +97,11 @@ export interface ModelInfo {
   providerID: string
 }
 
+/** Ответ на запрос баланса ProxyAPI. */
+export type BalanceResult =
+  | { ok: true; balance: number; budget?: { limit: number; used: number } }
+  | { ok: false; error: string }
+
 export type SessionEvent =
   | { type: 'message'; sessionId: string; messageId: string; message: SessionMessage }
   /** Потоковый ответ: создание сообщения, приращение текста, завершение. */
@@ -115,7 +123,6 @@ export type ProviderId =
   | 'github-copilot'
   | 'openrouter'
   | 'google'
-  | 'openai'
   | 'proxyapi'
 
 export type BillingMode = 'paid' | 'free'
@@ -130,7 +137,7 @@ export interface ToggleInfo {
 export const BILLING_INFO: Record<BillingMode, ToggleInfo> = {
   paid: {
     label: 'Платно',
-    hint: 'Запросы идут через платный провайдер Milutti, рублёвый баланс'
+    hint: 'Запросы идут через Milutti, без vpn'
   },
   free: {
     label: 'Бесплатно',
@@ -155,7 +162,6 @@ const PROVIDER_NPM: Record<ProviderId, string | undefined> = {
   'github-copilot': '@ai-sdk/openai-compatible',
   openrouter: '@openrouter/ai-sdk-provider',
   google: '@ai-sdk/google',
-  openai: '@ai-sdk/openai-compatible',
   proxyapi: '@ai-sdk/openai-compatible'
 }
 
@@ -165,7 +171,6 @@ const PROVIDER_ENV: Record<ProviderId, string> = {
   'github-copilot': 'COPILOT_GITHUB_TOKEN',
   openrouter: 'OPENROUTER_API_KEY',
   google: 'GOOGLE_API_KEY',
-  openai: 'OPENAI_API_KEY',
   proxyapi: 'PROXYAPI_API_KEY'
 }
 
@@ -241,16 +246,8 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderMeta> = {
     hint: 'Бесплатный тариф AI Studio: ключ выдаётся бесплатно, лимиты по запросам/мин и /день. Контекст до 1M токенов.',
     keysUrl: 'https://aistudio.google.com/apikey'
   },
-  openai: {
-    label: 'OpenAI',
-    envKey: 'OPENAI_API_KEY',
-    npm: '@ai-sdk/openai-compatible',
-    models: ['openai/gpt-5.4-mini', 'openai/gpt-5.4'],
-    hint: 'Платный провайдер: списания с баланса за запросы.',
-    keysUrl: 'https://platform.openai.com/api-keys'
-  },
   proxyapi: {
-    label: 'Milutti',
+    label: 'ProxyAPI',
     envKey: 'PROXYAPI_API_KEY',
     npm: '@ai-sdk/openai-compatible',
     baseURL: 'https://api.proxyapi.ru/v1',
@@ -259,10 +256,11 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderMeta> = {
       'proxyapi/tencent/hy4-flash',
       'proxyapi/z-ai/glm-5.4',
       'proxyapi/moonshotai/kimi-k3.1-pro',
-      'proxyapi/qwen/qwen4-max'
+      'proxyapi/qwen/qwen4-max',
+      'proxyapi/openai/gpt-5.4'
     ],
     chainModel: 'proxyapi/tencent/hy4-flash',
-    hint: 'Платный провайдер Milutti: рублёвый баланс, много моделей одним ключом.',
+    hint: 'Платный провайдер proxyapi.ru: рублёвый баланс, один ключ на все модели.',
     keysUrl: 'https://proxyapi.ru'
   }
 }
@@ -429,6 +427,7 @@ export interface IpcApi {
   sessionModelSet(sessionId: string, model: string): Promise<void>
   sessionFallbackSet(chain: string[]): Promise<void>
   modelList(): Promise<ModelInfo[]>
+  balanceGet(): Promise<BalanceResult>
   onSessionEvent(listener: (event: SessionEvent) => void): () => void
   projectList(): Promise<ProjectInfo[]>
   projectAdd(): Promise<ProjectInfo | null>
@@ -451,6 +450,8 @@ export interface IpcApi {
   browserReload(): Promise<void>
   browserBounds(bounds: BrowserBounds): Promise<void>
   onBrowserEvent(listener: (event: BrowserEvent) => void): () => void
+  adminStatus(): Promise<boolean>
+  soundPlay(): Promise<void>
 }
 
 export const IPC_API_KEY = '__miluttiIpcApi__'

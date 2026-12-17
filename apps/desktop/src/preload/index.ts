@@ -23,6 +23,7 @@ const api: IpcApi = {
     ipcRenderer.invoke(IPC.SessionModel, sessionId, model),
   sessionFallbackSet: (chain) => ipcRenderer.invoke(IPC.SessionFallbackSet, chain),
   modelList: () => ipcRenderer.invoke(IPC.ModelList),
+  balanceGet: () => ipcRenderer.invoke(IPC.BalanceGet),
   onSessionEvent: (listener: (event: SessionEvent) => void) => {
     const handler = (_e: unknown, event: SessionEvent): void => listener(event)
     ipcRenderer.on(IPC.SessionEvents, handler)
@@ -61,7 +62,9 @@ const api: IpcApi = {
     const handler = (_e: unknown, event: BrowserEvent): void => listener(event)
     ipcRenderer.on(IPC.BrowserEvents, handler)
     return () => ipcRenderer.removeListener(IPC.BrowserEvents, handler)
-  }
+  },
+  adminStatus: () => ipcRenderer.invoke(IPC.AdminStatus),
+  soundPlay: () => ipcRenderer.invoke(IPC.SoundPlay)
 }
 
 contextBridge.exposeInMainWorld(IPC_API_KEY, api)

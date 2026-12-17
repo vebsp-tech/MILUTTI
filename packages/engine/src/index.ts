@@ -166,7 +166,7 @@ function killProcessTree(proc: ReturnType<typeof spawn>): void {
       })
       return
     } catch {
-      /* fall through to kill() */
+      /* переходим к kill() */
     }
   }
   proc.kill()
@@ -269,7 +269,7 @@ async function spawnServer(options: {
           }
           await res.body?.cancel()
         } catch {
-          /* not ready yet */
+          /* ещё не готов */
         }
         await new Promise((r) => setTimeout(r, 300))
       }
@@ -301,12 +301,12 @@ function findBinaryPath(explicit?: string): string | undefined {
     const pkg = req.resolve('@opencode/cli/package.json')
     anchors.push(dirname(dirname(pkg)))
   } catch {
-    /* not resolvable from here */
+    /* отсюда не определяется */
   }
   try {
     anchors.push(dirname(fileURLToPath(import.meta.url)))
   } catch {
-    /* ignore */
+    /* игнорируем */
   }
   anchors.push(process.cwd())
   for (const anchor of anchors) {
@@ -710,7 +710,7 @@ export class OpencodeEngine implements EngineLike {
     const controller = this.pumpController
     this.pumpController = undefined
     controller?.abort()
-    // Pump — fire-and-forget задача. Дожидаемся её завершения с жёстким
+    // Pump — задача «выстрелил и забыл». Дожидаемся её завершения с жёстким
     // лимитом, иначе старый поток событий может перезаписать streamAbort
     // следующего запуска и оставить движок без событий.
     const pump = this.pumpTask
@@ -769,7 +769,7 @@ export class OpencodeEngine implements EngineLike {
       try {
         detail = await res.text()
       } catch {
-        /* ignore */
+        /* игнорируем */
       }
       throw new Error(`switch model failed [${res.status}]: ${detail}`)
     }
@@ -857,7 +857,7 @@ export class OpencodeEngine implements EngineLike {
       try {
         detail = await res.text()
       } catch {
-        /* ignore */
+        /* игнорируем */
       }
       throw new Error(`session messages failed [${res.status}]: ${detail}`)
     }
@@ -931,7 +931,7 @@ export class OpencodeEngine implements EngineLike {
       try {
         detail = await res.text()
       } catch {
-        /* ignore */
+        /* игнорируем */
       }
       throw new Error(`session delete failed [${res.status}]: ${detail}`)
     }
@@ -988,7 +988,7 @@ export class OpencodeEngine implements EngineLike {
       try {
         detail = await res.text()
       } catch {
-        /* ignore */
+        /* игнорируем */
       }
       throw new Error(`prompt failed [${res.status}]: ${detail}`)
     }
@@ -1016,7 +1016,7 @@ export class OpencodeEngine implements EngineLike {
         if (byProvider >= 0) pos = byProvider
       }
     } catch {
-      /* keep per-session cursor */
+      /* сохраняем курсор сессии */
     }
     const attempts = (this.fallbackAttempts.get(sessionId) ?? 0) + 1
     if (attempts > this.fallbackChain.length) {
@@ -1025,7 +1025,7 @@ export class OpencodeEngine implements EngineLike {
         type: 'fallback-exhausted',
         sessionId,
         error:
-          'Все бесплатные провайдеры в цепочке недоступны — повторите запрос позже или переключитесь на «Платно» (Milutti) в шапке чата.',
+          'Все бесплатные провайдеры в цепочке недоступны — повторите запрос позже или переключитесь на «Платно» в шапке чата.',
       })
       return
     }
@@ -1067,7 +1067,7 @@ export class OpencodeEngine implements EngineLike {
       })
       await res.body?.cancel()
     } catch {
-      /* broadcast is best-effort */
+      /* рассылка по принципу «лучшая попытка» */
     }
   }
 
@@ -1133,7 +1133,7 @@ export class OpencodeEngine implements EngineLike {
           break
         }
       } catch {
-        /* catalog not loaded yet */
+        /* каталог ещё не загружен */
       }
       await new Promise((r) => setTimeout(r, 400))
     }
@@ -1468,7 +1468,7 @@ export class OpencodeEngine implements EngineLike {
       try {
         listener(event)
       } catch {
-        /* listener errors must not break the pump */
+        /* ошибки слушателей не должны ломать насос событий */
       }
     }
   }

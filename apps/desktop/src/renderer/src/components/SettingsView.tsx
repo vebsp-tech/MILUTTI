@@ -1,6 +1,7 @@
 import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
 import {
   DEFAULT_SETTINGS,
+  FALLBACK_CHAIN,
   PROVIDER_INFO,
   type AppSettings,
   type EngineStatus,
@@ -8,7 +9,6 @@ import {
 } from '@milutti/shared'
 import { IconBack } from './Icons'
 import type { Palette } from '../lib/theme'
-import { freeOptionStyle, isFreeModel } from '../lib/uiFormat'
 
 export function SettingsView({
   c,
@@ -17,6 +17,8 @@ export function SettingsView({
   busy,
   notice,
   engineState,
+  isSuperAdmin,
+  onTestSound,
   onDraftChange,
   onPickProvider,
   onSave,
@@ -29,6 +31,8 @@ export function SettingsView({
   busy: boolean
   notice: { kind: 'ok' | 'err'; text: string } | null
   engineState: EngineStatus['state']
+  isSuperAdmin: boolean
+  onTestSound: () => void
   onDraftChange: (s: AppSettings) => void
   onPickProvider: (p: ProviderId) => void
   onSave: () => void
@@ -44,7 +48,7 @@ export function SettingsView({
     draft.launchOnStartup !== saved.launchOnStartup ||
     draft.accentColor !== saved.accentColor ||
     JSON.stringify(draft.apiKeys) !== JSON.stringify(saved.apiKeys)
-  const apiKeyNeeded = meta.envKey !== ''
+  const apiKeyNeeded = meta.envKey !== '' && draft.provider !== 'proxyapi'
 
   const fieldStyle: CSSProperties = {
     border: `1px solid ${c.border}`,
@@ -111,80 +115,113 @@ export function SettingsView({
         <div style={{ maxWidth: 680, margin: '0 auto', padding: '24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
           <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>Провайдер LLM</span>
-            {(Object.keys(PROVIDER_INFO) as ProviderId[]).map((id) => {
-              const info = PROVIDER_INFO[id]
-              const active = draft.provider === id
-              const hasKey = Boolean(draft.apiKeys[id]?.trim())
-              return (
-                <button
-                  key={id}
-                  onClick={() => onPickProvider(id)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: 10,
-                    textAlign: 'left',
-                    padding: '10px 12px',
-                    borderRadius: 10,
-                    border: `1px solid ${active ? c.accent : c.border}`,
-                    background: hasKey ? (c.bg === '#ffffff' ? '#eaf7ee' : '#1e2a1e') : 'transparent',
-                    color: c.text,
-                    cursor: 'pointer',
-                    fontFamily: 'inherit'
-                  }}
-                >
-                  <span
+            {(Object.keys(PROVIDER_INFO) as ProviderId[])
+              .filter((id) => FALLBACK_CHAIN.includes(id as ProviderId))
+              .map((id) => {
+                const info = PROVIDER_INFO[id]
+                const active = draft.provider === id
+                const hasKey = Boolean(draft.apiKeys[id]?.trim())
+                return (
+                  <button
+                    key={id}
+                    onClick={() => onPickProvider(id)}
                     style={{
-                      width: 14,
-                      height: 14,
-                      borderRadius: '50%',
-                      border: `2px solid ${active ? c.accent : c.border}`,
-                      background: active ? c.accent : 'transparent',
-                      marginTop: 2,
-                      flexShrink: 0
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 10,
+                      textAlign: 'left',
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: `1px solid ${active ? c.accent : c.border}`,
+                      background: hasKey ? (c.bg === '#ffffff' ? '#eaf7ee' : '#1e2a1e') : 'transparent',
+                      color: c.text,
+                      cursor: 'pointer',
+                      fontFamily: 'inherit'
                     }}
-                  />
-                  <span style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
-                    <span style={{ fontSize: 13.5, fontWeight: 600 }}>{info.label}</span>
-                    <span style={{ fontSize: 12, color: c.textSecondary }}>{info.hint}</span>
-                    {info.keysUrl && (
-                      <span
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          window.open(info.keysUrl, '_blank', 'noopener')
-                        }}
-                        style={{ fontSize: 12, color: c.accent, textDecoration: 'underline', width: 'fit-content', cursor: 'pointer' }}
-                      >
-                        Получить ключ →
-                      </span>
-                    )}
-                  </span>
-                </button>
-              )
+                  >
+                    <span
+                      style={{
+                        width: 14,
+                        height: 14,
+                        borderRadius: '50%',
+                        border: `2px solid ${active ? c.accent : c.border}`,
+                        background: active ? c.accent : 'transparent',
+                        marginTop: 2,
+                        flexShrink: 0
+                      }}
+                    />
+                    <span style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+                      <span style={{ fontSize: 13.5, fontWeight: 600 }}>{info.label}</span>
+                      <span style={{ fontSize: 12, color: c.textSecondary }}>{info.hint}</span>
+                      {info.keysUrl && (
+                        <span
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            window.open(info.keysUrl, '_blank', 'noopener')
+                          }}
+                          style={{ fontSize: 12, color: c.accent, textDecoration: 'underline', width: 'fit-content', cursor: 'pointer' }}
+                        >
+                          Получить ключ →
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                )
             })}
           </section>
 
+          {isSuperAdmin && (
           <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <span style={{ fontSize: 13, fontWeight: 600 }}>Модель</span>
-            <select
-              value={draft.model}
-              onChange={(e) => onDraftChange({ ...draft, model: e.target.value })}
-              style={fieldStyle}
-            >
-              {meta.models.map((m) => (
-                <option key={m} value={m} style={isFreeModel(m) ? freeOptionStyle(c) : undefined}>{m}</option>
-              ))}
-              {!meta.models.includes(draft.model) && draft.model && (
-                <option key={draft.model} value={draft.model} style={isFreeModel(draft.model) ? freeOptionStyle(c) : undefined}>{draft.model}</option>
-              )}
-            </select>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>Платный доступ без VPN</span>
+            <span style={{ fontSize: 12, color: c.textSecondary }}>
+              Ключ proxyapi.ru используется только в режиме «Платно» с моделью tencent/hy4-flash.
+            </span>
             <input
-              value={draft.model}
-              onChange={(e) => onDraftChange({ ...draft, model: e.target.value })}
-              placeholder="или впиши свой идентификатор провайдер/модель"
+              type="password"
+              value={draft.apiKeys.proxyapi ?? ''}
+              onChange={(e) =>
+                onDraftChange({
+                  ...draft,
+                  apiKeys: { ...draft.apiKeys, proxyapi: e.target.value }
+                })
+              }
+              placeholder="Ключ ProxyAPI"
               style={fieldStyle}
             />
+            <button
+              onClick={() => window.open('https://proxyapi.ru', '_blank', 'noopener')}
+              style={{
+                alignSelf: 'flex-start',
+                fontSize: 12,
+                color: c.accent,
+                background: 'transparent',
+                border: 'none',
+                textDecoration: 'underline',
+                cursor: 'pointer',
+                fontFamily: 'inherit',
+                padding: 0
+              }}
+            >
+              Где взять ключ (https://proxyapi.ru)
+            </button>
+            <button
+              onClick={onTestSound}
+              style={{
+                alignSelf: 'flex-start',
+                fontSize: 12,
+                padding: '6px 12px',
+                borderRadius: 8,
+                border: `1px solid ${c.border}`,
+                background: 'transparent',
+                color: c.text,
+                cursor: 'pointer',
+                fontFamily: 'inherit'
+              }}
+            >
+              Проверить звук оповещения
+            </button>
           </section>
+          )}
 
           {apiKeyNeeded && (
             <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
