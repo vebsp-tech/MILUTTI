@@ -8,6 +8,26 @@ import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk/v2/c
 import type { V2Event } from '@opencode-ai/sdk/v2/types'
 import type { ModelInfo, SessionEvent, SessionInfo, SessionMessage } from '@milutti/shared'
 
+/**
+ * CLI opencode 2.x рассылает события, которых нет в типах SDK 1.x
+ * (`session.text.*`, `session.execution.*`, `session.inbox.enqueued`, …).
+ * Держим оба набора, чтобы switch оставался проверяемым TS, но не терял
+ * реальные события работающего движка.
+ */
+type HandledEventType =
+  | V2Event['type']
+  | 'session.inbox.enqueued'
+  | 'session.execution.started'
+  | 'session.execution.succeeded'
+  | 'session.execution.failed'
+  | 'session.text.started'
+  | 'session.text.delta'
+  | 'session.text.ended'
+  | 'session.step.started'
+  | 'session.step.ended'
+  | 'session.step.failed'
+  | 'session.renamed'
+
 export interface EngineOptions {
   cwd: string
   port?: number
@@ -1224,12 +1244,38 @@ export class OpencodeEngine implements EngineLike {
     })
   }
 
+  /** Единая точка смены busy — защищает от дублей от session.status/execution/idle. */
+  private setBusy(sessionId: string, busy: boolean): void {
+    if (busy) {
+      if (this.busySessions.has(sessionId)) return
+      this.busySessions.add(sessionId)
+      this.lastErrorSignature.delete(sessionId)
+      this.reasoningBySession.delete(sessionId)
+      this.emit({ type: 'reasoning', sessionId, text: '' })
+      this.emit({ type: 'status', sessionId, busy: true })
+    } else {
+      if (!this.busySessions.delete(sessionId)) return
+      this.lastErrorSignature.delete(sessionId)
+      this.emit({ type: 'status', sessionId, busy: false })
+    }
+  }
+
   private handleEvent(ev: V2Event): void {
-    // Не приводим к string: TypeScript обязательно проверит, что каждый case
-    // существует в V2Event — это ловит опечатки в именах событий на этапе сборки.
-    const type = ev.type
+    const type = ev.type as HandledEventType
     const data = (ev as { data?: Record<string, unknown> }).data ?? {}
     switch (type) {
+      case 'session.inbox.enqueued': {
+        const sessionId = (data.sessionID as string) ?? ''
+        if (sessionId && this.resendingBySession.has(sessionId)) return
+        const messageID = (data.inboxID as string) ?? ''
+        const item = data.item as { payload?: { text?: string } } | undefined
+        if (!messageID) return
+        const tracked = this.ensureTracked(messageID, 'user')
+        this.ensurePart(tracked, messageID)
+        this.setPart(tracked, messageID, item?.payload?.text ?? '', false)
+        this.emitText(sessionId, messageID, tracked, Date.now())
+        return
+      }
       case 'session.next.prompted': {
         const sessionId = (data.sessionID as string) ?? ''
         if (sessionId && this.resendingBySession.has(sessionId)) return
@@ -1242,6 +1288,9 @@ export class OpencodeEngine implements EngineLike {
         this.emitText(sessionId, messageID, tracked, Date.now())
         return
       }
+      case 'session.text.started':
+      case 'session.text.delta':
+      case 'session.text.ended':
       case 'session.next.text.started':
       case 'session.next.text.delta':
       case 'session.next.text.ended': {
@@ -1252,6 +1301,19 @@ export class OpencodeEngine implements EngineLike {
         const tracked = this.ensureTracked(messageId)
         this.ensurePart(tracked, textId)
         const ts = (data.timestamp as number) ?? Date.now()
+        // «ended» тоже несёт полный text — проверяем его раньше, иначе
+        // последний чанк уйдёт как message-start и сообщение не закроется.
+        if (type.endsWith('ended')) {
+          if (typeof data.text === 'string') this.setPart(tracked, textId, data.text, false)
+          this.emit({
+            type: 'message-end',
+            sessionId,
+            messageId,
+            text: this.render(tracked),
+            ts,
+          })
+          return
+        }
         if (type.endsWith('started') || typeof data.text === 'string') {
           if (typeof data.text === 'string') this.setPart(tracked, textId, data.text, false)
           this.emit({
@@ -1264,22 +1326,19 @@ export class OpencodeEngine implements EngineLike {
           })
           return
         }
-        if (type.endsWith('ended')) {
-          this.emit({
-            type: 'message-end',
-            sessionId,
-            messageId,
-            text: this.render(tracked),
-            ts,
-          })
-          return
-        }
         if (typeof data.delta === 'string') {
           const appended = this.setPart(tracked, textId, data.delta, true)
           if (appended) {
             this.emit({ type: 'message-delta', sessionId, messageId, delta: appended })
           }
         }
+        return
+      }
+      case 'session.renamed': {
+        const sessionId = (data.sessionID as string) ?? ''
+        const title = data.title as string | undefined
+        if (!sessionId || !title) return
+        this.emit({ type: 'title', sessionId, title })
         return
       }
       case 'session.updated': {
@@ -1318,28 +1377,21 @@ export class OpencodeEngine implements EngineLike {
         const sessionId = (data.sessionID as string) ?? ''
         if (!sessionId) return
         const status = data.status as { type?: string } | undefined
-        const busy = status?.type === 'busy' || status?.type === 'retry'
-        if (busy) {
-          const wasBusy = this.busySessions.has(sessionId)
-          this.busySessions.add(sessionId)
-          if (!wasBusy && status?.type === 'busy') {
-            this.lastErrorSignature.delete(sessionId)
-            // Новый заход = новые размышления: сбрасываем накопленный текст.
-            this.reasoningBySession.delete(sessionId)
-            this.emit({ type: 'reasoning', sessionId, text: '' })
-            this.emit({ type: 'status', sessionId, busy: true })
-          }
-        } else if (this.busySessions.delete(sessionId)) {
-          this.lastErrorSignature.delete(sessionId)
-          this.emit({ type: 'status', sessionId, busy: false })
-        }
+        this.setBusy(
+          sessionId,
+          status?.type === 'busy' || status?.type === 'retry'
+        )
         return
       }
-      case 'session.idle': {
+      case 'session.idle':
+      case 'session.execution.succeeded': {
         const sessionId = (data.sessionID as string) ?? ''
-        if (!sessionId || !this.busySessions.delete(sessionId)) return
-        this.lastErrorSignature.delete(sessionId)
-        this.emit({ type: 'status', sessionId, busy: false })
+        if (sessionId) this.setBusy(sessionId, false)
+        return
+      }
+      case 'session.execution.started': {
+        const sessionId = (data.sessionID as string) ?? ''
+        if (sessionId) this.setBusy(sessionId, true)
         return
       }
       case 'message.part.updated': {
@@ -1380,6 +1432,8 @@ export class OpencodeEngine implements EngineLike {
         }
         return
       }
+      case 'session.step.failed':
+      case 'session.execution.failed':
       case 'session.next.step.failed':
       case 'session.error': {
         const sessionId = (data.sessionID as string) ?? ''
