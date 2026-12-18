@@ -9,8 +9,11 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.node.json",
-    "dist:win": "electron-vite build && electron-builder --win --x64",
-    "dist:mac": "electron-vite build && electron-builder --mac --universal"
+    "dist:win": "electron-vite build && electron-builder --win --x64 --publish never",
+    "dist:mac": "electron-vite build && electron-builder --mac --x64 --publish never",
+    "dist:mac:x64": "electron-vite build && electron-builder --mac --x64 --publish never",
+    "dist:mac:arm64": "electron-vite build && electron-builder --mac --arm64 --publish never",
+    "dist:linux": "electron-vite build && electron-builder --linux --x64 --publish never"
   },
   "dependencies": {},
   "devDependencies": {
@@ -87,16 +90,27 @@
       "category": "public.app-category.developer-tools",
       "target": [
         {
-          "target": "dmg",
-          "arch": [
-            "arm64",
-            "x64"
-          ]
+          "target": "dmg"
         }
       ],
       "identity": null
     },
     "dmg": {
+      "artifactName": "MILUTTI-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "icon": "resources/icon-512.png",
+      "category": "Utility",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "appImage": {
       "artifactName": "MILUTTI-${version}-${arch}.${ext}"
     },
     "rpm": null,

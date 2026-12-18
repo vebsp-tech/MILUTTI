@@ -2,7 +2,7 @@
   "name": "milutti",
   "version": "0.1.0",
   "private": true,
-  "description": "MILUTTI — десктоп-приложение для Windows",
+  "description": "MILUTTI — десктоп-приложение для Windows, macOS и Linux",
   "license": "MIT",
   "engines": {
     "node": ">=20",

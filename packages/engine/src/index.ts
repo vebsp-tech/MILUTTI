@@ -291,7 +291,7 @@ export function parseModelRef(model: string): { providerID: string; id: string }
 
 const BINARY_MARKERS = process.platform === 'win32'
   ? ['opencode.exe', 'opencode.cmd', 'opencode']
-  : ['opencode']
+  : ['opencode', 'opencode.exe']
 
 function findBinaryPath(explicit?: string): string | undefined {
   if (explicit && existsSync(explicit)) return explicit
@@ -313,25 +313,26 @@ function findBinaryPath(explicit?: string): string | undefined {
     /* игнорируем */
   }
   anchors.push(process.cwd())
+  const dirs: string[] = []
   for (const anchor of anchors) {
     let dir = anchor
     for (let depth = 0; depth < 10; depth++) {
-      const directBin = join(dir, 'bin', 'opencode.exe')
-      const directBinNoExt = join(dir, 'bin', 'opencode')
-      if (existsSync(directBin)) return directBin
-      if (existsSync(directBinNoExt) && process.platform !== 'win32') return directBinNoExt
-      const pkgBinary = join(dir, 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe')
-      if (existsSync(pkgBinary)) return pkgBinary
-      const pkgBinaryNoExt = join(dir, 'node_modules', '@opencode', 'cli', 'bin', 'opencode')
-      if (existsSync(pkgBinaryNoExt)) return pkgBinaryNoExt
-      const binDir = join(dir, 'node_modules', '.bin')
-      for (const marker of BINARY_MARKERS) {
-        const candidate = join(binDir, marker)
-        if (existsSync(candidate)) return candidate
-      }
+      dirs.push(dir)
+      dirs.push(join(dir, 'node_modules', '@opencode', 'cli'))
       const parent = dirname(dir)
       if (parent === dir) break
       dir = parent
+    }
+  }
+  for (const dir of dirs) {
+    for (const marker of BINARY_MARKERS) {
+      const candidate = join(dir, 'bin', marker)
+      if (existsSync(candidate)) return candidate
+    }
+    const binDir = join(dir, 'node_modules', '.bin')
+    for (const marker of BINARY_MARKERS) {
+      const candidate = join(binDir, marker)
+      if (existsSync(candidate)) return candidate
     }
   }
   return undefined
