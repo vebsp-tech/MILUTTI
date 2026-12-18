@@ -69,6 +69,24 @@ sudo xattr -rd com.apple.quarantine /Applications/MILUTTI.app
 > Если приложение установлено не в «Программы», замените путь на фактический, например:
 > `xattr -dr com.apple.quarantine ~/Downloads/MILUTTI.app`
 
+### Если блокировка сохраняется (macOS Sequoia)
+
+В некоторых случаях одного снятия карантина недостаточно. Снимите **все** расширенные атрибуты и подпишите приложение локально:
+
+```bash
+sudo xattr -cr /Applications/MILUTTI.app
+sudo codesign --force --deep --sign - /Applications/MILUTTI.app
+open /Applications/MILUTTI.app
+```
+
+Если система сообщает, что `codesign` не найден, установите инструменты разработчика:
+
+```bash
+xcode-select --install
+```
+
+После установки повторите команды подписи.
+
 ## 6. Дальнейшая работа
 
 - Обновления проверяются автоматически через несколько секунд после запуска. Когда выйдет новая версия, появится баннер — скачивание и установка выполняются в один клик.

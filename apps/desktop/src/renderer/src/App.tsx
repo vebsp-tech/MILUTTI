@@ -945,7 +945,7 @@ function App(): React.ReactElement {
       appendSystemNotice(
         setChat,
         'togglekey',
-        '«Платно» работает через ProxyAPI (proxyapi.ru). Добавьте ключ PROXYAPI_API_KEY в Настройках (шестерёнка внизу слева), чтобы включить.'
+        'Для режима «Платно» нужен ключ доступа. Откройте настройки (шестерёнка внизу слева) и добавьте ключ, чтобы включить.'
       )
       return
     }
@@ -1762,11 +1762,11 @@ function App(): React.ReactElement {
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>Локальный движок</span>
               <span style={{ fontSize: 11, color: c.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 <span
-                  onClick={() => openInBrowser('https://console.proxyapi.ru/billing')}
+                  onClick={() => balanceRefreshRef.current()}
                   title={
                     balance && !balance.ok
-                      ? `Баланс недоступен: ${balance.error}. Нажмите, чтобы открыть консоль`
-                      : 'Нажмите, чтобы открыть консоль ProxyAPI'
+                      ? 'Баланс недоступен. Нажмите, чтобы обновить'
+                      : 'Нажмите, чтобы обновить информацию о балансе'
                   }
                   style={{ cursor: 'pointer' }}
                 >

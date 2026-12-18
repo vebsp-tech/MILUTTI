@@ -174,7 +174,7 @@ export function SettingsView({
           <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>Платный доступ без VPN</span>
             <span style={{ fontSize: 12, color: c.textSecondary }}>
-              Ключ proxyapi.ru используется только в режиме «Платно» с моделью tencent/hy4-flash.
+              Ключ платного доступа используется только в режиме «Платно».
             </span>
             <input
               type="password"
@@ -185,7 +185,7 @@ export function SettingsView({
                   apiKeys: { ...draft.apiKeys, proxyapi: e.target.value }
                 })
               }
-              placeholder="Ключ ProxyAPI"
+              placeholder="Ключ доступа"
               style={fieldStyle}
             />
             <button
@@ -202,7 +202,7 @@ export function SettingsView({
                 padding: 0
               }}
             >
-              Где взять ключ (https://proxyapi.ru)
+              Где взять ключ
             </button>
             <button
               onClick={onTestSound}

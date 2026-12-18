@@ -700,7 +700,7 @@ app.whenReady().then(async () => {
   ipcMain.handle(IPC.ModelList, () => engine.listModels())
   ipcMain.handle(IPC.BalanceGet, async () => {
     const key = ((await loadSettings()).apiKeys.proxyapi ?? '').trim()
-    if (!key) return { ok: false, error: 'Нет ключа ProxyAPI' }
+    if (!key) return { ok: false, error: 'Нет ключа доступа' }
     try {
       const res = await fetch('https://api.proxyapi.ru/proxyapi/balance', {
         headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
