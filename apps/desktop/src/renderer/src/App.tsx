@@ -225,6 +225,15 @@ function App(): React.ReactElement {
   )
 
   useEffect(() => {
+    // Проверяем обновления при запуске, а не только из пункта меню.
+    // Небольшая задержка не блокирует загрузку окна.
+    const timer = setTimeout(() => {
+      void api.updateCheck().catch(() => {})
+    }, 3000)
+    return () => clearTimeout(timer)
+  }, [])
+
+  useEffect(() => {
     localStorage.setItem(ACCENT_KEY, accentColor)
   }, [accentColor])
 
