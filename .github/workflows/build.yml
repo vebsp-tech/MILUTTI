@@ -30,13 +30,12 @@ jobs:
               apps/desktop/release/*/MILUTTI-Setup-*.exe.blockmap
               apps/desktop/release/*/latest.yml
           - name: macOS Intel x64
-            os: macos-latest
+            os: macos-15-intel
             script: dist:mac:x64
             artifact: apps/desktop/release/*/MILUTTI-*-x64.dmg
             ciArtifact: |
               apps/desktop/release/*/MILUTTI-*-x64.dmg
               apps/desktop/release/*/latest-mac.yml
-            macArch: x64
           - name: macOS Apple Silicon arm64
             os: macos-latest
             script: dist:mac:arm64
@@ -48,7 +47,9 @@ jobs:
           - name: Linux x64
             os: ubuntu-latest
             script: dist:linux
-            artifact: apps/desktop/release/*/MILUTTI-*.AppImage
+            artifact: |
+              apps/desktop/release/*/MILUTTI-*.AppImage
+              apps/desktop/release/*/latest-linux.yml
 
     steps:
       - name: Код
@@ -67,14 +68,6 @@ jobs:
 
       - name: Зависимости
         run: pnpm install --frozen-lockfile
-
-      - name: Mac-бинарник для Intel
-        if: matrix.macArch == 'x64'
-        shell: bash
-        run: |
-          npm install --ignore-scripts --no-save --force --prefix "$RUNNER_TEMP/opencode-x64" "@opencode/cli-darwin-x64@2.4.1"
-          cp "$RUNNER_TEMP/opencode-x64/node_modules/@opencode/cli-darwin-x64/bin/opencode" node_modules/@opencode/cli/bin/opencode
-          chmod +x node_modules/@opencode/cli/bin/opencode
 
       - name: Проверки
         run: |
