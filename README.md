@@ -39,9 +39,14 @@ MILUTTI — самостоятельное настольное приложен
 
 ## Установка
 
-Скачайте установщик со страницы [Releases](https://github.com/vebsp-tech/MILUTTI/releases):
+Скачайте нужный файл со страницы [Releases](https://github.com/vebsp-tech/MILUTTI/releases/latest):
 
 - `MILUTTI-Setup-<версия>.exe` — установщик Windows (x64)
+- `MILUTTI-<версия>-x64.dmg` — macOS Intel
+- `MILUTTI-<версия>-arm64.dmg` — macOS Apple Silicon (M1/M2/M3/M4)
+- `MILUTTI-<версия>-x86_64.AppImage` — Linux (x64)
+
+Подробная инструкция для macOS, включая первый запуск сборки без подписи Apple: [Установка и запуск MILUTTI на Mac](docs/MAC-INSTALL.md).
 
 Последующие версии устанавливаются прямо из приложения (баннер обновления).
 
@@ -52,8 +57,8 @@ MILUTTI рождается на Windows — и не собирается на н
 | Платформа | Статус |
 |---|---|
 | Windows | Доступно сегодня |
-| macOS | В планах |
-| Ubuntu / Linux | В планах |
+| macOS | Доступно: Intel (x64) и Apple Silicon (arm64) |
+| Ubuntu / Linux | Доступно: AppImage (x64) |
 | Android | В планах |
 | iOS | В планах |
 
@@ -71,7 +76,7 @@ pnpm build      # сборка всех пакетов
 
 После `pnpm install` pnpm может спросить про build-скрипты (`electron`, `esbuild`) — подтвердить один раз: `pnpm approve-builds --all`.
 
-Сборка установщика: `pnpm --filter @milutti/desktop dist:win`.
+Сборка установщиков: `pnpm --filter @milutti/desktop dist:win`, `dist:mac:x64`, `dist:mac:arm64`, `dist:linux`. Сборки для macOS и Linux выполняются в CI на соответствующих раннерах — из Windows macOS-приложение собрать нельзя.
 
 ### Структура монорепо
 
@@ -90,5 +95,5 @@ pnpm build      # сборка всех пакетов
 
 ## Статус
 
-- Windows-приложение опубликовано: установщик NSIS, автообновления через GitHub Releases.
-- Далее — подписки и авторежим через облако MILUTTI (без VPN), macOS, Linux, Android, iOS; серверное исполнение и каналы (`apps/server`, `packages/channels` — в планах).
+- Опубликованы сборки для Windows (NSIS), macOS (dmg для Intel и Apple Silicon) и Linux (AppImage); автообновления через GitHub Releases.
+- Далее — подписки и авторежим через облако MILUTTI (без VPN), Android, iOS; серверное исполнение и каналы (`apps/server`, `packages/channels` — в планах).
