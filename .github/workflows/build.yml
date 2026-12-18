@@ -25,7 +25,10 @@ jobs:
           - name: Windows x64
             os: windows-latest
             script: dist:win
-            artifact: apps/desktop/release/*/MILUTTI-Setup-*.exe
+            artifact: |
+              apps/desktop/release/*/MILUTTI-Setup-*.exe
+              apps/desktop/release/*/MILUTTI-Setup-*.exe.blockmap
+              apps/desktop/release/*/latest.yml
           - name: macOS Intel x64
             os: macos-latest
             script: dist:mac:x64
@@ -39,7 +42,7 @@ jobs:
           - name: Linux x64
             os: ubuntu-latest
             script: dist:linux
-            artifact: apps/desktop/release/*/MILUTTI-*-x64.AppImage
+            artifact: apps/desktop/release/*/MILUTTI-*.AppImage
 
     steps:
       - name: Код
@@ -89,3 +92,4 @@ jobs:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: ${{ matrix.artifact }}
           fail_on_unmatched_files: true
+          overwrite_files: true
