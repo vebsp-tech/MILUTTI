@@ -1,8 +1,11 @@
 import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
+import { useState } from 'react'
 import {
   DEFAULT_SETTINGS,
   FALLBACK_CHAIN,
   PROVIDER_INFO,
+  isPreferredModel,
+  sortPreferredModels,
   type AppSettings,
   type EngineStatus,
   type ProviderId
@@ -21,6 +24,7 @@ export function SettingsView({
   onTestSound,
   onDraftChange,
   onPickProvider,
+  onModelsFetch,
   onSave,
   onNoticeClear,
   onBack
@@ -35,12 +39,17 @@ export function SettingsView({
   onTestSound: () => void
   onDraftChange: (s: AppSettings) => void
   onPickProvider: (p: ProviderId) => void
+  onModelsFetch: (provider: ProviderId, apiKey: string) => Promise<string[]>
   onSave: () => void
   onNoticeClear: () => void
   onBack: () => void
 }): ReactElement {
   const meta = PROVIDER_INFO[draft.provider]
+  const [models, setModels] = useState<string[]>([])
+  const [modelsError, setModelsError] = useState('')
+  const vip = draft.vipMode
   const dirty =
+    draft.vipMode !== saved.vipMode ||
     draft.provider !== saved.provider ||
     draft.apiKey !== saved.apiKey ||
     draft.model !== saved.model ||
@@ -48,7 +57,7 @@ export function SettingsView({
     draft.launchOnStartup !== saved.launchOnStartup ||
     draft.accentColor !== saved.accentColor ||
     JSON.stringify(draft.apiKeys) !== JSON.stringify(saved.apiKeys)
-  const apiKeyNeeded = meta.envKey !== '' && draft.provider !== 'proxyapi'
+  const apiKeyNeeded = meta.envKey !== '' && ((vip && isSuperAdmin) || draft.provider !== 'proxyapi')
 
   const fieldStyle: CSSProperties = {
     border: `1px solid ${c.border}`,
@@ -113,10 +122,31 @@ export function SettingsView({
 
       <div style={{ flex: 1, overflowY: 'auto' }}>
         <div style={{ maxWidth: 680, margin: '0 auto', padding: '24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {isSuperAdmin && (
+            <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={draft.vipMode}
+                  onChange={(e) => {
+                    onDraftChange({ ...draft, vipMode: e.target.checked })
+                    setModels([])
+                    setModelsError('')
+                  }}
+                  style={{ width: 16, height: 16, accentColor: c.accent, cursor: 'pointer' }}
+                />
+                <span style={{ fontSize: 13, fontWeight: 600 }}>VIP-режим — прямая работа с провайдерами</span>
+              </label>
+              <span style={{ fontSize: 12, color: c.textSecondary }}>
+                Все провайдеры и все модели вручную, баланс ProxyAPI, без списаний Milutti.
+              </span>
+            </section>
+          )}
+
           <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>Провайдер LLM</span>
             {(Object.keys(PROVIDER_INFO) as ProviderId[])
-              .filter((id) => FALLBACK_CHAIN.includes(id as ProviderId))
+              .filter((id) => (vip && isSuperAdmin) || FALLBACK_CHAIN.includes(id as ProviderId))
               .map((id) => {
                 const info = PROVIDER_INFO[id]
                 const active = draft.provider === id
@@ -169,6 +199,84 @@ export function SettingsView({
                 )
             })}
           </section>
+
+          {vip && isSuperAdmin && (
+            <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>Модель (любая из каталога провайдера)</span>
+              <input
+                list="vip-model-list"
+                value={draft.model}
+                onChange={(e) => onDraftChange({ ...draft, model: e.target.value.trim() })}
+                placeholder="например openai/gpt-5.4 или proxyapi/tencent/hy4-flash"
+                style={fieldStyle}
+                spellCheck={false}
+              />
+              <datalist id="vip-model-list">
+                {models.map((m) => <option key={m} value={m} />)}
+              </datalist>
+              {(() => {
+                const preferred = sortPreferredModels(
+                  draft.provider,
+                  PROVIDER_INFO[draft.provider].models.filter((m) =>
+                    isPreferredModel(draft.provider, m)
+                  )
+                )
+                if (!preferred.length) return null
+                return (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                    <span style={{ fontSize: 11, color: c.textSecondary }}>Рекомендуем:</span>
+                    {preferred.map((m) => (
+                      <button
+                        key={m}
+                        onClick={() => onDraftChange({ ...draft, model: m })}
+                        style={{
+                          fontSize: 11, padding: '4px 8px', borderRadius: 6,
+                          border: `1px solid ${c.goodText}`,
+                          background: c.goodBg, color: c.goodText,
+                          cursor: 'pointer', fontFamily: 'inherit'
+                        }}
+                        title="Нажми, чтобы выбрать эту модель"
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                )
+              })()}
+              <button
+                onClick={async () => {
+                  setModelsError('')
+                  try {
+                    const key = draft.apiKeys[draft.provider]?.trim() || draft.apiKey?.trim() || ''
+                    const found = await onModelsFetch(draft.provider, key)
+                    setModels(found)
+                    if (!found.length) setModelsError('Провайдер вернул пустой список')
+                  } catch (err) {
+                    setModelsError(err instanceof Error ? err.message : String(err))
+                  }
+                }}
+                style={{
+                  alignSelf: 'flex-start',
+                  fontSize: 12,
+                  padding: '6px 12px',
+                  borderRadius: 8,
+                  border: `1px solid ${c.border}`,
+                  background: 'transparent',
+                  color: c.text,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit'
+                }}
+              >
+                Загрузить все модели провайдера
+              </button>
+              {modelsError && (
+                <span style={{ fontSize: 12, color: c.errorText }}>{modelsError}</span>
+              )}
+              {models.length > 0 && (
+                <span style={{ fontSize: 12, color: c.textSecondary }}>Загружено моделей: {models.length}</span>
+              )}
+            </section>
+          )}
 
           {isSuperAdmin && (
           <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

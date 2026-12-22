@@ -9,6 +9,8 @@ export interface ChatEntry {
   attachments?: SessionAttachment[]
   /** Сообщение лежит в очереди и ещё не отправлено в движок. */
   queued?: boolean
+  /** Промежуточное сообщение генерации — не сохраняем на диск. */
+  mediaPending?: boolean
 }
 
 export interface PendingItem {

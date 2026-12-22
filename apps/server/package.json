@@ -1,0 +1,14 @@
+{
+  "name": "@milutti/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Сервер аккаунтов Milutti: вход по коду, лицензии, шлюз к платному провайдеру",
+  "scripts": {
+    "dev": "node src/index.mjs",
+    "start": "node src/index.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

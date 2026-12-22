@@ -1,7 +1,11 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell, WebContentsView } from 'electron'
-import { copyFile, mkdir, readdir, readFile, rename, writeFile } from 'fs/promises'
+import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { basename, join } from 'path'
+import { tmpdir } from 'os'
+import { spawn, execFile, type ChildProcess } from 'child_process'
+import { promisify } from 'util'
+import net from 'net'
 import {
   IPC,
   DEFAULT_SETTINGS,
@@ -12,9 +16,25 @@ import {
   type AutomationMode,
   type BillingMode,
   type ModelInfo,
+   type ModelsFetchResult,
   type ProjectInfo,
   type ProviderId,
   type SettingsSaveResult,
+  type QuestionEvent,
+  type MediaImageRequest,
+  type MediaImageResult,
+  type MediaVideoRequest,
+  type MediaVideoTask,
+  type MediaSaveRequest,
+  type MediaSaveResult,
+  type MediaLoadRequest,
+  type BannerConfig,
+  type BannerPlaceProductRequest,
+  type BannerInpaintRequest,
+  BANNER_INPAINT_MODEL,
+  bannerEditSize,
+  parseBannerSize,
+  type BannerResult,
   type BrowserBounds,
   type BrowserState,
   normalizeBrowserUrl,
@@ -23,6 +43,7 @@ import {
 } from '@milutti/shared'
 import { OpencodeEngine, parseModelRef } from '@milutti/engine'
 import { checkForUpdates, downloadUpdate, initUpdater, installUpdate } from './updater'
+import * as account from './account'
 
 try {
   process.loadEnvFile(join(process.cwd(), '.env'))
@@ -35,6 +56,76 @@ try {
 }
 
 const engine = new OpencodeEngine()
+
+/** Токен аккаунта: через него создаётся шлюз для платного режима. */
+let accountToken = ''
+const GATEWAY_API_ROOT = (process.env.MILUTTI_API_ROOT_URL ?? 'http://127.0.0.1:4014/api/v1').replace(/\/+$/, '')
+const GATEWAY_LLM_URL = `${GATEWAY_API_ROOT}/llm`
+
+// ── Сервер аккаунтов: поднимаем сами, чтобы баланс всегда грузился ──
+let accountServerChild: ChildProcess | undefined
+
+function isPortOpen(port: number, host = '127.0.0.1'): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port })
+    const done = (open: boolean): void => {
+      socket.destroy()
+      resolve(open)
+    }
+    socket.setTimeout(700)
+    socket.once('connect', () => done(true))
+    socket.once('error', () => done(false))
+    socket.once('timeout', () => done(false))
+  })
+}
+
+function findServerScript(): string | undefined {
+  const candidates = [
+    join(process.cwd(), 'apps', 'server', 'src', 'index.mjs'),
+    join(process.cwd(), '..', '..', 'apps', 'server', 'src', 'index.mjs'),
+    join(__dirname, '..', '..', '..', '..', 'apps', 'server', 'src', 'index.mjs'),
+    join(__dirname, '..', '..', 'apps', 'server', 'src', 'index.mjs')
+  ]
+  return candidates.find((path) => existsSync(path))
+}
+
+async function ensureAccountServer(): Promise<void> {
+  // Уже поднят вручную или другим экземпляром — не трогаем и не убиваем при выходе.
+  if (await isPortOpen(4014)) return
+  const script = findServerScript()
+  if (!script) return // упакованная сборка: сервер разворачивается отдельно
+
+  const child = spawn(process.execPath, [script], {
+    cwd: join(script, '..', '..'),
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  accountServerChild = child
+  const prefix = (chunk: Buffer): void => {
+    process.stdout.write(`[server] ${String(chunk)}`)
+  }
+  child.stdout?.on('data', prefix)
+  child.stderr?.on('data', prefix)
+  child.once('exit', () => {
+    if (accountServerChild === child) accountServerChild = undefined
+  })
+
+  for (let i = 0; i < 25; i++) {
+    if (await isPortOpen(4014)) {
+      console.log('[server] сервер аккаунтов запущен автоматически')
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, 120))
+  }
+  console.warn('[server] не поднялся за 3 секунды — проверь логи выше')
+}
+
+function stopAccountServer(): void {
+  const child = accountServerChild
+  if (!child || child.killed) return
+  accountServerChild = undefined
+  child.kill()
+}
 
 // ── Supervisor: автоперезапуск движка после падения дочернего процесса ──
 type EngineStartOptions = Parameters<OpencodeEngine['start']>[0]
@@ -162,6 +253,28 @@ function settingsFile(): string {
   return join(app.getPath('userData'), 'settings.json')
 }
 
+/** Папка «Медиа» в проекте; без проекта — каталог данных приложения. */
+function mediaDir(projectPath?: string): string {
+  return join(projectPath ?? app.getPath('userData'), projectPath ? 'Медиа' : 'media')
+}
+
+/** Путь к файлу строго внутри каталога медиа — защита от обхода каталога. */
+function mediaFile(path: string, projectPath?: string): string {
+  if (!/^[a-zA-Z0-9_.-]+$/.test(path) || path.includes('..')) {
+    throw new Error('Некорректный путь к медиа')
+  }
+  return join(mediaDir(projectPath), path)
+}
+
+function mediaMime(path: string): string {
+  const ext = path.split('.').pop()?.toLowerCase()
+  if (ext === 'png') return 'image/png'
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
+  if (ext === 'webp') return 'image/webp'
+  if (ext === 'mp4') return 'video/mp4'
+  return 'application/octet-stream'
+}
+
 const LEGACY_USER_DATA_DIR = join(app.getPath('appData'), '@svoy', 'desktop')
 
 async function migrateLegacyUserData(): Promise<void> {
@@ -195,9 +308,20 @@ function normalizeAccentColor(value: unknown): string {
   return DEFAULT_SETTINGS.accentColor
 }
 
+/** VIP-режим доступен только владельцу — по маркеру суперадмина. */
+function isSuperAdminActive(): boolean {
+  return (
+    process.env.MILUTTI_SUPER_ADMIN === '1' ||
+    existsSync(join(app.getPath('userData'), 'super-admin'))
+  )
+}
+
 function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
   const parsedProvider: ProviderId =
     raw?.provider && raw.provider in PROVIDER_INFO ? raw.provider : DEFAULT_SETTINGS.provider
+  // Даже если кто-то вручную написал vipMode в settings.json — без маркера
+  // суперадмина он игнорируется, биллинг Milutti остаётся включённым.
+  const vipMode = raw?.vipMode === true && isSuperAdminActive()
   const rawMode = (raw as { mode?: string } | undefined)?.mode
   let billing: BillingMode
   if (raw?.billing === 'paid' || raw?.billing === 'free') {
@@ -214,7 +338,7 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
   // Ручного выбора моделей больше нет: бесплатные модели переключаются сами.
   const automation: AutomationMode = 'auto'
   // Платный режим работает только на hy4-flash через ProxyAPI, выбор модели недоступен.
-  const provider: ProviderId = billing === 'paid' ? 'proxyapi' : parsedProvider
+  const provider: ProviderId = billing === 'paid' && !vipMode ? 'proxyapi' : parsedProvider
   const meta = PROVIDER_INFO[provider]
   const storedKeys: Partial<Record<ProviderId, string>> = {}
   const rawKeys = raw?.apiKeys
@@ -231,7 +355,7 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
     if (!storedKeys[id] && process.env[envName]) storedKeys[id] = process.env[envName] as string
   }
   const model =
-    billing === 'paid'
+    billing === 'paid' && !vipMode
       ? PROVIDER_INFO.proxyapi.chainModel ?? PROVIDER_INFO.proxyapi.models[0]
       : typeof raw?.model === 'string' && raw.model.trim()
         ? raw.model.trim()
@@ -251,10 +375,11 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
       automation,
       launchOnStartup,
       accentColor,
-      apiKeys: storedKeys
+      apiKeys: storedKeys,
+      vipMode
     }
   }
-  return { provider, apiKey: activeKey, model, proxyUrl, billing, automation, launchOnStartup, accentColor, apiKeys: storedKeys }
+  return { provider, apiKey: activeKey, model, proxyUrl, billing, automation, launchOnStartup, accentColor, apiKeys: storedKeys, vipMode }
 }
 
 function applyLaunchOnStartup(enabled: boolean): void {
@@ -351,7 +476,11 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
       npm: info.npm,
       envKey: info.envKey,
       baseURL: info.baseURL,
-      models: info.models
+      // В VIP владелец может выбрать любую модель каталога — регистрируем её,
+      // иначе движок не знает об identifier'е вне встроенного whitelist.
+      models: s.vipMode && id === s.provider && s.model
+        ? [...new Set([...info.models, s.model])]
+        : info.models
     })
   }
   push(s.provider, s.apiKey || s.apiKeys[s.provider] || '')
@@ -360,6 +489,18 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
   }
   if (providers.length === 0 && meta.envKey && process.env[meta.envKey]) {
     push(s.provider, process.env[meta.envKey] as string)
+  }
+  // VIP: работаем напрямую со своими ключами, аккаунт Milutti не подменяем.
+  if (accountToken && s.billing === 'paid' && !s.vipMode) {
+    const index = providers.findIndex((item) => item.id === 'proxyapi')
+    if (index >= 0) {
+      providers[index] = { ...providers[index], apiKey: accountToken, baseURL: GATEWAY_LLM_URL }
+    } else {
+      push('proxyapi', accountToken)
+      const added = providers.findIndex((item) => item.id === 'proxyapi')
+      if (added >= 0) providers[added] = { ...providers[added], baseURL: GATEWAY_LLM_URL }
+    }
+    opts.defaultModel = s.model || PROVIDER_INFO.proxyapi.models[0]
   }
   if (providers.length > 0) {
     opts.providers = providers
@@ -374,6 +515,11 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
 }
 
 function applyFallbackChain(s: AppSettings): void {
+  // В VIP все провайдеры заданы вручную — авто-цепочка не нужна.
+  if (s.vipMode) {
+    engine.setFallbackChain([], false)
+    return
+  }
   const chain = s.billing === 'paid' ? [] : buildFallbackChain(s.apiKeys)
   engine.setFallbackChain(chain, s.billing !== 'paid')
 }
@@ -502,6 +648,34 @@ function iconPath(): string | undefined {
   const found = candidates.find((p) => existsSync(p))
   if (!found) console.warn('[main] icon.ico not found, window icon will be default')
   return found
+}
+
+const execFileAsync = promisify(execFile)
+
+/** Каталог со скриптами сборки баннеров (dev — resources, сборка — out/resources). */
+function bannerResourcesDir(): string {
+  const candidates = [
+    join(__dirname, '../resources/banner'),
+    join(__dirname, '../../resources/banner')
+  ]
+  const resourcesPath = (process as { resourcesPath?: string }).resourcesPath
+  if (typeof resourcesPath === 'string' && resourcesPath) {
+    candidates.unshift(join(resourcesPath, 'app-resources/banner'))
+  }
+  return candidates.find((p) => existsSync(join(p, 'banner.py'))) ?? candidates[0] ?? ''
+}
+
+/** Ищем рабочий Python (Windows Store-заглушку пропускаем). */
+async function findPython(): Promise<string[]> {
+  for (const cmd of ['python', 'python3', 'py']) {
+    try {
+      await execFileAsync(cmd, ['--version'], { timeout: 5000 })
+      return cmd === 'py' ? ['py', '-3'] : [cmd]
+    } catch {
+      /* пробуем следующий кандидат */
+    }
+  }
+  throw new Error('Не найден Python — он нужен для сборки баннеров')
 }
 
 // ── Встроенный браузер (нативный WebContentsView поверх области контента) ──
@@ -634,6 +808,7 @@ function createWindow(): void {
 
 app.whenReady().then(async () => {
   await migrateLegacyUserData()
+  await ensureAccountServer()
   buildMenu()
   initUpdater()
 
@@ -698,11 +873,50 @@ app.whenReady().then(async () => {
     engine.setFallbackChain(Array.isArray(chain) ? chain : [], chain.length > 0)
   })
   ipcMain.handle(IPC.ModelList, () => engine.listModels())
-  ipcMain.handle(IPC.BalanceGet, async () => {
-    const key = ((await loadSettings()).apiKeys.proxyapi ?? '').trim()
-    if (!key) return { ok: false, error: 'Нет ключа доступа' }
+
+  // VIP: загружаем полный список моделей провайдера напрямую.
+  const MODEL_LIST_URL: Partial<Record<ProviderId, string>> = {
+    proxyapi: 'https://api.proxyapi.ru/v1/models',
+    openrouter: 'https://openrouter.ai/api/v1/models',
+    openai: 'https://api.openai.com/v1/models',
+    groq: 'https://api.groq.com/openai/v1/models',
+    cerebras: 'https://api.cerebras.ai/v1/models'
+  }
+  ipcMain.handle(IPC.ModelsFetch, async (_e, provider: ProviderId, apiKey: string): Promise<ModelsFetchResult> => {
+    const url = MODEL_LIST_URL[provider]
+    if (!url) return { ok: false, models: [], error: 'Этот провайдер не отдаёт список моделей' }
+    if (!apiKey && provider !== 'openrouter') {
+      return { ok: false, models: [], error: 'Укажите ключ провайдера' }
+    }
     try {
-      const res = await fetch('https://api.proxyapi.ru/proxyapi/balance', {
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(20000)
+      })
+      if (!res.ok) return { ok: false, models: [], error: `HTTP ${res.status}` }
+      const data = (await res.json()) as { data?: Array<{ id?: string }> }
+      const models = (data.data ?? [])
+        .map((m) => m?.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .sort()
+      return { ok: true, models }
+    } catch (err) {
+      return { ok: false, models: [], error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle(IPC.BalanceGet, async () => {
+    const settings = await loadSettings()
+    // VIP: баланс реального аккаунта ProxyAPI по своему ключу, без Милутти.
+    const vipKey = (settings.apiKeys.proxyapi ?? '').trim()
+    const key = settings.vipMode ? vipKey : (accountToken || vipKey)
+    if (!key) return { ok: false, error: settings.vipMode ? 'Укажите ключ ProxyAPI в настройках' : 'Войди в аккаунт Milutti' }
+    try {
+      const direct = settings.vipMode || !accountToken
+      const url = direct
+        ? 'https://api.proxyapi.ru/proxyapi/balance'
+        : `${GATEWAY_API_ROOT}/billing/balance`
+      const res = await fetch(url, {
         headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
         signal: AbortSignal.timeout(10000)
       })
@@ -710,11 +924,12 @@ app.whenReady().then(async () => {
         balance?: number
         budget?: { limit: number; used: number }
         detail?: string
+        status?: string
       } | null
-      if (!res.ok || typeof data?.balance !== 'number') {
-        return { ok: false, error: data?.detail ?? `HTTP ${res.status}` }
-      }
-      return { ok: true, balance: data.balance, budget: data.budget }
+      if (!res.ok) return { ok: false, error: data?.detail ?? `HTTP ${res.status}` }
+      if (typeof data?.balance === 'number') return { ok: true, balance: data.balance, budget: data.budget }
+      if (!direct && data?.status === 'active') return { ok: true, balance: 0 }
+      return { ok: false, error: 'Баланс недоступен' }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
@@ -724,32 +939,456 @@ app.whenReady().then(async () => {
     IPC.SpeechTranscribe,
     async (_e, audio: { data: ArrayBuffer; mime: string }): Promise<{ text: string }> => {
       const s = await loadSettings()
-      const candidates: Array<{ provider: ProviderId; baseUrl: string; model: string }> = [
-        { provider: 'groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' }
-      ]
+      const candidates: Array<{ provider: ProviderId; baseUrl: string; model: string; token?: string }> = []
+      if (accountToken) {
+        candidates.push({ provider: 'proxyapi', baseUrl: GATEWAY_API_ROOT, model: 'openai/gpt-4o-mini-transcribe', token: accountToken })
+      }
+      candidates.push({ provider: 'groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' })
+      let lastError = ''
       for (const cand of candidates) {
-        const key = s.apiKeys[cand.provider] || (cand.provider === s.provider ? s.apiKey : '') || process.env[PROVIDER_INFO[cand.provider].envKey] || ''
+        const key = cand.token || s.apiKeys[cand.provider] || (cand.provider === s.provider ? s.apiKey : '') || process.env[PROVIDER_INFO[cand.provider].envKey] || ''
         if (!key) continue
         const buf = Buffer.from(audio.data as unknown as ArrayBuffer)
         const form = new FormData()
         form.append('file', new Blob([buf], { type: audio.mime || 'audio/webm' }), 'audio.webm')
         form.append('model', cand.model)
-        const res = await fetch(`${cand.baseUrl}/audio/transcriptions`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${key}` },
-          body: form,
-          signal: AbortSignal.timeout(60000)
-        })
-        if (!res.ok) {
-          const detail = await res.text().catch(() => '')
-          throw new Error(`speech transcription failed [${res.status}]: ${detail.slice(0, 300)}`)
+        try {
+          const res = await fetch(`${cand.baseUrl}/audio/transcriptions`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${key}` },
+            body: form,
+            signal: AbortSignal.timeout(60000)
+          })
+          if (!res.ok) {
+            const detail = await res.text().catch(() => '')
+            lastError = `speech transcription failed [${res.status}]: ${detail.slice(0, 300)}`
+            continue
+          }
+          const json = (await res.json()) as { text?: string }
+          return { text: (json.text ?? '').trim() }
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err)
         }
-        const json = (await res.json()) as { text?: string }
-        return { text: (json.text ?? '').trim() }
       }
-      throw new Error('Нет ключа Groq — голосовой ввод недоступен')
+      throw new Error(lastError || 'Нет ключа доступа — голосовой ввод недоступен')
     }
   )
+
+  ipcMain.handle(
+    IPC.MediaImageGenerate,
+    async (_e, req: MediaImageRequest): Promise<MediaImageResult> => {
+      const cfg = await loadSettings()
+      const vip = cfg.vipMode
+      const key = vip ? (cfg.apiKeys.proxyapi ?? '').trim() : accountToken
+      if (!key) {
+        return { ok: false, error: vip ? 'Укажите ключ ProxyAPI в настройках' : 'Войди в аккаунт Milutti' }
+      }
+      try {
+        const res = await fetch(
+          vip ? 'https://api.proxyapi.ru/v1/images/generations' : `${GATEWAY_API_ROOT}/images/generations`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', Authorization: `Bearer ${key}` },
+            body: JSON.stringify(req),
+            signal: AbortSignal.timeout(180000)
+          }
+        )
+        const data = (await res.json().catch(() => null)) as MediaImageResult | null
+        if (!res.ok) return { ok: false, error: data?.error ?? `HTTP ${res.status}` }
+        // VIP: провайдер отдаёт b64_json, а не data: URL — приводим к тому же виду.
+        if (vip) {
+          const raw = data as unknown as { data?: Array<{ b64_json?: string; url?: string }> }
+          const images = (raw.data ?? [])
+            .map((item) => item?.b64_json
+              ? `data:image/png;base64,${item.b64_json}`
+              : item?.url ?? '')
+            .filter(Boolean)
+          if (!images.length) return { ok: false, error: 'Провайдер не вернул изображения' }
+          return { ok: true, images, model: req.model }
+        }
+        if (!data?.ok) return { ok: false, error: data?.error ?? 'Провайдер не вернул изображения' }
+        return { ok: true, images: data.images ?? [], model: req.model }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.MediaVideoCreate,
+    async (_e, req: MediaVideoRequest): Promise<MediaVideoTask> => {
+      const cfg = await loadSettings()
+      const vip = cfg.vipMode
+      const key = vip ? (cfg.apiKeys.proxyapi ?? '').trim() : accountToken
+      if (!key) {
+        return { ok: false, error: vip ? 'Укажите ключ ProxyAPI в настройках' : 'Войди в аккаунт Milutti' }
+      }
+      try {
+        let payload: unknown = req
+        if (vip) {
+          const p: Record<string, unknown> = {
+            model: req.model,
+            prompt: req.prompt
+          }
+          if (req.size) {
+            if (/^\s*\d+\s*[x×]\s*\d+\s*$/i.test(req.size)) p.size = req.size.replace(/\s/g, '').replace('×', 'x')
+            else p.resolution = req.size
+          }
+          if (req.aspectRatio) p.aspect_ratio = req.aspectRatio
+          if (req.duration) p.seconds = Math.min(Math.max(req.duration || 4, 1), 20)
+          if (req.generateAudio === false) p.generate_audio = false
+          if (req.image?.startsWith('data:')) p.image = req.image.slice(req.image.indexOf(',') + 1)
+          payload = p
+        }
+        const res = await fetch(vip ? 'https://api.proxyapi.ru/v1/videos' : `${GATEWAY_API_ROOT}/videos`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${key}` },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(120000)
+        })
+        const data = (await res.json().catch(() => null)) as MediaVideoTask | null
+        if (!res.ok) return { ok: false, error: data?.error ?? `HTTP ${res.status}` }
+        if (vip) {
+          const raw = data as unknown as { id?: string; task_id?: string; status?: string }
+          return { ok: true, id: raw.id ?? raw.task_id, status: (raw.status as MediaVideoTask['status']) ?? 'queued' }
+        }
+        if (!data?.ok) return { ok: false, error: data?.error ?? 'Провайдер не вернул задачу' }
+        return { ok: true, id: data.id ?? undefined, status: data.status ?? 'queued' }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+  )
+
+  ipcMain.handle(IPC.MediaVideoStatus, async (_e, id: string): Promise<MediaVideoTask> => {
+    const cfg = await loadSettings()
+    const vip = cfg.vipMode
+    const key = vip ? (cfg.apiKeys.proxyapi ?? '').trim() : accountToken
+    if (!key) return { ok: false, error: vip ? 'Укажите ключ ProxyAPI в настройках' : 'Войди в аккаунт Milutti' }
+    try {
+      const res = await fetch(
+        vip ? `https://api.proxyapi.ru/v1/videos/${encodeURIComponent(id)}` : `${GATEWAY_API_ROOT}/videos/${encodeURIComponent(id)}`,
+        { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(180000) }
+      )
+      const data = (await res.json().catch(() => null)) as MediaVideoTask | null
+      if (!res.ok) return { ok: false, error: data?.error ?? `HTTP ${res.status}` }
+      return { ok: true, id, status: data?.status, url: data?.url, error: data?.error }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  // Медиа из чата сохраняем на диск: данные не должны жить только в памяти.
+  ipcMain.handle(IPC.MediaSave, async (_e, req: MediaSaveRequest): Promise<MediaSaveResult> => {
+    try {
+      const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(req.dataUrl)
+      if (!match) return { ok: false, error: 'Некорректные данные медиа' }
+      const mime = match[1] ?? ''
+      const ext = mime === 'image/png' ? 'png'
+        : mime === 'image/jpeg' ? 'jpg'
+          : mime === 'image/webp' ? 'webp'
+            : mime === 'video/mp4' ? 'mp4' : 'bin'
+      const path = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.${ext}`
+      await mkdir(mediaDir(req.projectPath), { recursive: true })
+      await writeFile(mediaFile(path, req.projectPath), Buffer.from(match[2] ?? '', 'base64'))
+      return { ok: true, path }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle(IPC.MediaLoad, async (_e, req: MediaLoadRequest): Promise<string> => {
+    const buffer = await readFile(mediaFile(req.path, req.projectPath))
+    return `data:${mediaMime(req.path)};base64,${buffer.toString('base64')}`
+  })
+
+  // Сборка баннера: текст верстается кодом поверх фона от AI. Пересборка
+  // с другими текстами не требует повторной генерации и не списывает деньги.
+  ipcMain.handle(IPC.BannerCompose, async (_e, req: BannerConfig): Promise<BannerResult> => {
+    try {
+      const dir = bannerResourcesDir()
+      const script = join(dir, 'banner.py')
+      if (!existsSync(script)) {
+        return { ok: false, error: 'Скрипт сборки баннера не найден. Перезапусти приложение.' }
+      }
+      const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(req.background)
+      if (!match) return { ok: false, error: 'Некорректные данные фона' }
+      const bgExt = match[1] === 'image/jpeg' ? 'jpg'
+        : match[1] === 'image/webp' ? 'webp' : 'png'
+
+      const jobId = `banner-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      const tmp = join(tmpdir(), jobId)
+      await mkdir(tmp, { recursive: true })
+      try {
+        const bgPath = join(tmp, `background.${bgExt}`)
+        const outPath = join(tmp, 'out.png')
+        const cfgPath = join(tmp, 'config.json')
+        await writeFile(bgPath, Buffer.from(match[2] ?? '', 'base64'))
+        await writeFile(cfgPath, JSON.stringify({
+          background: bgPath,
+          output: outPath,
+          size: req.size,
+          text: req.text,
+          legal: req.legal,
+          gold: req.gold,
+          layout: req.layout
+        }), 'utf8')
+
+        const py = await findPython()
+        await execFileAsync(py[0], [...py.slice(1), script, cfgPath], {
+          timeout: 120000,
+          env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+        })
+
+        const png = await readFile(outPath)
+        const webp = await readFile(join(tmp, 'out.webp')).catch(() => null)
+        const dims = parseBannerSize(req.size) ?? { width: 1920, height: 630 }
+        return {
+          ok: true,
+          dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+          webpDataUrl: webp ? `data:image/webp;base64,${webp.toString('base64')}` : undefined,
+          width: dims.width,
+          height: dims.height
+        }
+      } finally {
+        void rm(tmp, { recursive: true, force: true }).catch(() => {})
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { ok: false, error: message.includes('stderr') ? `Ошибка сборки баннера: ${message}` : message }
+    }
+  })
+
+  /** Наложение исходного фото товара на фон — товар не перерисовывается. */
+  ipcMain.handle(IPC.BannerPlaceProduct, async (_e, req: BannerPlaceProductRequest): Promise<BannerResult> => {
+    try {
+      const dir = bannerResourcesDir()
+      const script = join(dir, 'place_product.py')
+      if (!existsSync(script)) {
+        return { ok: false, error: 'Скрипт наложения товара не найден. Перезапусти приложение.' }
+      }
+      const toBase64 = (value: string, fallback: string): { ext: string; data: string } | null => {
+        const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(value)
+        if (!match) return null
+        const mime = match[1] ?? ''
+        return {
+          ext: mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png',
+          data: match[2] ?? fallback
+        }
+      }
+      const bg = toBase64(req.background, '')
+      const product = toBase64(req.product, '')
+      if (!bg || !product) return { ok: false, error: 'Некорректные данные изображения' }
+
+      const jobId = `product-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      const tmp = join(tmpdir(), jobId)
+      await mkdir(tmp, { recursive: true })
+      try {
+        const bgPath = join(tmp, `background.${bg.ext}`)
+        const productPath = join(tmp, `product.${product.ext}`)
+        const outPath = join(tmp, 'out.png')
+        const cfgPath = join(tmp, 'config.json')
+        await writeFile(bgPath, Buffer.from(bg.data, 'base64'))
+        await writeFile(productPath, Buffer.from(product.data, 'base64'))
+        await writeFile(cfgPath, JSON.stringify({
+          background: bgPath,
+          product: productPath,
+          output: outPath,
+          size: req.size,
+          productHeight: req.productHeight,
+          centerX: req.centerX,
+          centerY: req.centerY
+        }), 'utf8')
+
+        const py = await findPython()
+        await execFileAsync(py[0], [...py.slice(1), script, cfgPath], {
+          timeout: 120000,
+          env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+        })
+
+        const png = await readFile(outPath)
+        const webp = await readFile(join(tmp, 'out.webp')).catch(() => null)
+        const dims = parseBannerSize(req.size) ?? { width: 1920, height: 630 }
+        return {
+          ok: true,
+          dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+          webpDataUrl: webp ? `data:image/webp;base64,${webp.toString('base64')}` : undefined,
+          width: dims.width,
+          height: dims.height
+        }
+      } finally {
+        void rm(tmp, { recursive: true, force: true }).catch(() => {})
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { ok: false, error: `Ошибка наложения товара: ${message}` }
+    }
+  })
+
+  /**
+   * Inpainting: модель перерисовывает ткань вокруг товара, исходные пиксели
+   * товара вклеиваются поверх. В массовой сборке вызов идёт через шлюз
+   * (списание с баланса), в VIP — напрямую по ключу ProxyAPI.
+   */
+  ipcMain.handle(IPC.BannerInpaint, async (_e, req: BannerInpaintRequest): Promise<BannerResult> => {
+    const decode = (value: string): Buffer | null => {
+      const match = /^data:[^;,]+;base64,([\s\S]+)$/.exec(value)
+      return match ? Buffer.from(match[1] ?? '', 'base64') : null
+    }
+    let tmp = ''
+    try {
+      const cfg = await loadSettings()
+      const vip = cfg.vipMode
+      const key = vip ? (cfg.apiKeys.proxyapi ?? '').trim() : accountToken
+      if (!key) {
+        return {
+          ok: false,
+          error: vip ? 'Укажите ключ ProxyAPI в настройках' : 'Войди в аккаунт Milutti'
+        }
+      }
+      const bgBytes = decode(req.background)
+      const productBytes = decode(req.product)
+      if (!bgBytes || !productBytes) return { ok: false, error: 'Некорректные данные изображения' }
+      if (!req.prompt?.trim()) return { ok: false, error: 'Нет описания для редактирования' }
+
+      const script = join(bannerResourcesDir(), 'inpaint.py')
+      if (!existsSync(script)) {
+        return { ok: false, error: 'Скрипт inpainting не найден. Перезапусти приложение.' }
+      }
+
+      const jobId = `inpaint-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      tmp = join(tmpdir(), jobId)
+      await mkdir(tmp, { recursive: true })
+      const bgPath = join(tmp, 'background.png')
+      const productPath = join(tmp, 'product.png')
+      const inputPath = join(tmp, 'input.png')
+      const maskPath = join(tmp, 'mask.png')
+      const editedPath = join(tmp, 'edited.png')
+      const outPath = join(tmp, 'out.png')
+      const prepareCfg = join(tmp, 'prepare.json')
+      const finishCfg = join(tmp, 'finish.json')
+      await writeFile(bgPath, bgBytes)
+      await writeFile(productPath, productBytes)
+      await writeFile(prepareCfg, JSON.stringify({
+        background: bgPath,
+        product: productPath,
+        image: inputPath,
+        mask: maskPath,
+        size: req.size,
+        productHeight: req.productHeight,
+        centerX: req.centerX,
+        centerY: req.centerY
+      }), 'utf8')
+
+      const py = await findPython()
+      const pyRun = (args: string[]): Promise<unknown> => execFileAsync(py[0], [...py.slice(1), ...args], {
+        timeout: 120000,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+      })
+      await pyRun([script, 'prepare', prepareCfg])
+
+      const inputBytes = await readFile(inputPath)
+      const maskBytes = await readFile(maskPath)
+      const workSize = bannerEditSize(req.size)
+      const resultUrls: string[] = []
+
+      if (vip) {
+        const form = new FormData()
+        form.set('model', BANNER_INPAINT_MODEL)
+        form.set('prompt', req.prompt)
+        form.set('image', new Blob([inputBytes], { type: 'image/png' }), 'image.png')
+        form.set('mask', new Blob([maskBytes], { type: 'image/png' }), 'mask.png')
+        form.set('size', workSize)
+        form.set('n', '1')
+        const res = await fetch('https://api.proxyapi.ru/v1/images/edits', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${key}` },
+          body: form,
+          signal: AbortSignal.timeout(240000)
+        })
+        const raw = await res.text()
+        if (!res.ok) {
+          let detail = raw.slice(0, 300)
+          try {
+            const parsed = JSON.parse(raw) as { detail?: string; error?: string }
+            detail = parsed.detail ?? parsed.error ?? detail
+          } catch { /* провайдер вернул не JSON */ }
+          return { ok: false, error: `Провайдер отказал: ${detail}` }
+        }
+        const parsed = JSON.parse(raw) as {
+          data?: Array<{ b64_json?: string; url?: string }>
+        }
+        for (const item of parsed.data ?? []) {
+          if (item?.b64_json) {
+            resultUrls.push(`data:image/png;base64,${item.b64_json}`)
+          } else if (item?.url) {
+            try {
+              const downloaded = await fetch(item.url, { signal: AbortSignal.timeout(60000) })
+              if (downloaded.ok) {
+                const bytes = Buffer.from(await downloaded.arrayBuffer())
+                const mime = downloaded.headers.get('content-type') ?? 'image/png'
+                resultUrls.push(`data:${mime};base64,${bytes.toString('base64')}`)
+              }
+            } catch { /* пропускаем недоступную ссылку */ }
+          }
+        }
+      } else {
+        const res = await fetch(`${GATEWAY_API_ROOT}/images/edits`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+          body: JSON.stringify({
+            model: BANNER_INPAINT_MODEL,
+            prompt: req.prompt,
+            image: `data:image/png;base64,${inputBytes.toString('base64')}`,
+            mask: `data:image/png;base64,${maskBytes.toString('base64')}`,
+            size: workSize,
+            n: 1
+          }),
+          signal: AbortSignal.timeout(240000)
+        })
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean
+          images?: string[]
+          error?: string
+        } | null
+        if (!res.ok || !data?.ok) {
+          return { ok: false, error: data?.error ?? `HTTP ${res.status}` }
+        }
+        resultUrls.push(...(data.images ?? []))
+      }
+      if (!resultUrls.length) return { ok: false, error: 'Провайдер не вернул изображение' }
+
+      const editedBytes = decode(resultUrls[0] ?? '')
+      if (!editedBytes) return { ok: false, error: 'Некорректный ответ провайдера' }
+      await writeFile(editedPath, editedBytes)
+      await writeFile(finishCfg, JSON.stringify({
+        edited: editedPath,
+        product: productPath,
+        output: outPath,
+        size: req.size,
+        productHeight: req.productHeight,
+        centerX: req.centerX,
+        centerY: req.centerY
+      }), 'utf8')
+      await pyRun([script, 'finish', finishCfg])
+
+      const png = await readFile(outPath)
+      const webp = await readFile(join(tmp, 'out.webp')).catch(() => null)
+      const dims = parseBannerSize(req.size) ?? { width: 1920, height: 630 }
+      return {
+        ok: true,
+        dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+        webpDataUrl: webp ? `data:image/webp;base64,${webp.toString('base64')}` : undefined,
+        width: dims.width,
+        height: dims.height
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { ok: false, error: `Ошибка inpainting: ${message}` }
+    } finally {
+      if (tmp) void rm(tmp, { recursive: true, force: true }).catch(() => {})
+    }
+  })
 
   ipcMain.handle(IPC.ProjectList, () => loadProjects())
   ipcMain.handle(IPC.ProjectAdd, () => addProject())
@@ -867,19 +1506,79 @@ app.whenReady().then(async () => {
   })
 
   // Скрытый доступ суперадмина: включается локальным файлом-маркером в каталоге данных.
-  ipcMain.handle(IPC.AdminStatus, () =>
-    process.env.MILUTTI_SUPER_ADMIN === '1' ||
-    existsSync(join(app.getPath('userData'), 'super-admin'))
-  )
+  ipcMain.handle(IPC.AdminStatus, () => isSuperAdminActive())
   // Резервный звук на случай, если Web Audio в рендерере недоступен.
   ipcMain.handle(IPC.SoundPlay, () => shell.beep())
+
+  // Аккаунт Milutti: вход по коду, токен в системном хранилище.
+  let lastAccountState = account.accountStatus().state
+  account.onAccountEvent((event) => {
+    if (event.type === 'status') {
+      const previous = lastAccountState
+      lastAccountState = event.status.state
+      accountToken = event.status.state === 'signed-in' ? (account.tokenSync() ?? '') : ''
+      if (previous !== event.status.state) {
+        void (async () => {
+          try {
+            const wasRunning = engine.state() === 'running' || engine.state() === 'starting'
+            if (!wasRunning) return
+            const s = await loadSettings()
+            if (s.billing !== 'paid') return
+            await engine.stop()
+            const opts = engineOptionsFromSettings(s)
+            rememberEngineOptions(opts)
+            await engine.start(opts)
+            applyFallbackChain(s)
+            restartAttempts = 0
+          } catch (err) {
+            console.error('[engine] restart on account change failed:', err)
+          }
+        })()
+      }
+    }
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send(IPC.AccountEvents, event)
+    }
+  })
+  ipcMain.handle(IPC.AccountStatus, () => account.accountStatus())
+  ipcMain.handle(IPC.AccountLoginStart, () => account.loginStart())
+  ipcMain.handle(IPC.AccountLoginCancel, () => account.loginCancel())
+  ipcMain.handle(IPC.AccountLogout, () => account.logout())
+  ipcMain.handle(IPC.AccountOpenUrl, (_e, url: string) => {
+    let parsed: URL
+    try {
+      parsed = new URL(String(url))
+    } catch {
+      throw new Error('Некорректная ссылка')
+    }
+    if (!['https:', 'http:'].includes(parsed.protocol)) {
+      throw new Error('Разрешены только ссылки http/https')
+    }
+    return shell.openExternal(parsed.toString())
+  })
+  ipcMain.handle(IPC.PlanGet, () => account.planGet())
+  ipcMain.handle(IPC.BillingHistory, () => account.billingHistory())
+
+  ipcMain.handle(IPC.QuestionReply, (_e, id: string, answers: string[][]) =>
+    engine.questionReply(id, answers)
+  )
+  ipcMain.handle(IPC.QuestionReject, (_e, id: string) => engine.questionReject(id))
 
   engine.onEvent((event) => {
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send(IPC.SessionEvents, event)
+      if (event.type === 'question' || event.type === 'question-resolved') {
+        const payload: QuestionEvent =
+          event.type === 'question'
+            ? { type: 'request', request: event.request }
+            : { type: 'resolved', id: event.id }
+        win.webContents.send(IPC.QuestionEvents, payload)
+      }
     }
   })
 
+  await account.restoreAccount()
+  accountToken = account.tokenSync() ?? ''
   const bootSettings = await loadSettings()
   applyLaunchOnStartup(bootSettings.launchOnStartup)
   const bootOptions = engineOptionsFromSettings(bootSettings)
@@ -908,6 +1607,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', async (e) => {
   isQuitting = true
+  stopAccountServer()
   if (restartTimer) clearTimeout(restartTimer)
   if (engine.state() === 'running' || engine.state() === 'starting') {
     e.preventDefault()

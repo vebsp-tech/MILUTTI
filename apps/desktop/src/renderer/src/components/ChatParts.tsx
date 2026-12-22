@@ -136,17 +136,40 @@ export function AttachmentStrip({
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
       {attachments.map((a, i) => {
         const mime = attachmentMime(a.uri)
+        if (mime.startsWith('video/')) {
+          return (
+            <div
+              key={attachmentKey(a, i)}
+              style={{ display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 320 }}
+            >
+              <video
+                src={a.uri}
+                controls
+                playsInline
+                style={{
+                  width: '100%', borderRadius: 10,
+                  border: `1px solid ${c.border}`, display: 'block'
+                }}
+              />
+              <a href={a.uri} download={a.name ?? 'milutti-video.mp4'} style={{ fontSize: 12, color: c.accent }}>
+                Скачать видео
+              </a>
+            </div>
+          )
+        }
         return isImageMime(mime) ? (
           <img
             key={attachmentKey(a, i)}
             src={a.uri}
             alt={a.name ?? 'изображение'}
             style={{
-              maxWidth: 200,
-              maxHeight: 150,
+              width: 'auto',
+              height: 'auto',
+              maxWidth: 'min(100%, 520px)',
+              maxHeight: 340,
               borderRadius: 10,
               border: `1px solid ${c.border}`,
-              objectFit: 'cover',
+              objectFit: 'contain',
               display: 'block'
             }}
           />

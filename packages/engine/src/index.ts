@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk/v2/client'
 import type { V2Event } from '@opencode-ai/sdk/v2/types'
-import type { ModelInfo, SessionEvent, SessionInfo, SessionMessage } from '@milutti/shared'
+import type { ModelInfo, QuestionRequest, SessionEvent, SessionInfo, SessionMessage } from '@milutti/shared'
 
 /**
  * CLI opencode 2.x рассылает события, которых нет в типах SDK 1.x
@@ -27,6 +27,9 @@ type HandledEventType =
   | 'session.step.ended'
   | 'session.step.failed'
   | 'session.renamed'
+  | 'form.created'
+  | 'form.replied'
+  | 'form.cancelled'
 
 export interface EngineOptions {
   cwd: string
@@ -194,6 +197,7 @@ async function spawnServer(options: {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     OPENCODE_PASSWORD: options.password,
+    OPENCODE_ENABLE_QUESTION_TOOL: '1',
   }
   if (options.proxyUrl) {
     env.HTTP_PROXY = options.proxyUrl
@@ -246,6 +250,8 @@ async function spawnServer(options: {
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     env,
+    // .cmd/.bat-обёртки на Windows запускаются только через shell.
+    shell: /\.cmd$|\.bat$/i.test(options.binary),
   })
   return waitForServer(proc, { timeout: options.timeout, fallbackPort: options.port }).then(
     async (url) => {
@@ -324,15 +330,16 @@ function findBinaryPath(explicit?: string): string | undefined {
       dir = parent
     }
   }
-  for (const dir of dirs) {
-    for (const marker of BINARY_MARKERS) {
+  // Сначала ищем по всем каталогам «настоящий» исполняемый файл. Иначе в dev
+  // первым находится .cmd-шим из node_modules/.bin, а spawn() без shell не может
+  // его запустить на Windows (spawn EINVAL) — движок остаётся мёртвым.
+  for (const marker of BINARY_MARKERS) {
+    for (const dir of dirs) {
       const candidate = join(dir, 'bin', marker)
       if (existsSync(candidate)) return candidate
-    }
-    const binDir = join(dir, 'node_modules', '.bin')
-    for (const marker of BINARY_MARKERS) {
-      const candidate = join(binDir, marker)
-      if (existsSync(candidate)) return candidate
+      const binDir = join(dir, 'node_modules', '.bin')
+      const binCandidate = join(binDir, marker)
+      if (existsSync(binCandidate)) return binCandidate
     }
   }
   return undefined
@@ -592,6 +599,15 @@ export class OpencodeEngine implements EngineLike {
   >()
   private resendingBySession = new Set<string>()
   private fallbackAttempts = new Map<string, number>()
+  private readonly pendingQuestions = new Map<string, {
+    sessionId: string
+    v2: boolean
+    /** Новые CLI задают вопросы через form: fields — ключи полей ответа. */
+    form?: boolean
+    keys?: string[]
+    /** Соответствие label → value для вариантов ответа. */
+    optionValues?: Array<Record<string, string>>
+  }>()
 
   setFallbackChain(chain: string[], enabled: boolean): void {
     this.fallbackChain = chain.filter((m) => parseModelRef(m))
@@ -760,8 +776,8 @@ export class OpencodeEngine implements EngineLike {
     sessionId: string,
     model: { providerID: string; id: string }
   ): Promise<void> {
-    if (!this.password) throw new Error('engine not running')
-    const res = await fetch(`${this.server?.url ?? ''}/api/session/${sessionId}/model`, {
+    if (!this.password || !this.server) throw new Error('engine not running')
+    const res = await fetch(`${this.server.url}/api/session/${sessionId}/model`, {
       method: 'POST',
       headers: {
         Authorization: basicAuthHeader(this.password),
@@ -821,7 +837,7 @@ export class OpencodeEngine implements EngineLike {
   }
 
   async getSessionModel(sessionId: string): Promise<string | null> {
-    if (!this.password) throw new Error('engine not running')
+    if (!this.password || !this.server) throw new Error('engine not running')
     const res = await fetch(`${this.server?.url ?? ''}/api/session/${encodeURIComponent(sessionId)}`, {
       headers: { Authorization: basicAuthHeader(this.password) },
       signal: AbortSignal.timeout(10000),
@@ -852,7 +868,7 @@ export class OpencodeEngine implements EngineLike {
   }
 
   async fetchMessages(sessionId: string, directory?: string): Promise<SessionMessage[]> {
-    if (!this.password) throw new Error('engine not running')
+    if (!this.password || !this.server) throw new Error('engine not running')
     const url = `${this.server?.url ?? ''}/api/session/${encodeURIComponent(sessionId)}/message?limit=200`
     const res = await fetch(url, {
       headers: { Authorization: basicAuthHeader(this.password) }
@@ -1111,6 +1127,89 @@ export class OpencodeEngine implements EngineLike {
         `interrupt failed [${res.response?.status}]: ${JSON.stringify(res.error)}`
       )
     }
+  }
+
+  /** Ответ пользователя на вопрос модели (инструмент question / form). */
+  async questionReply(id: string, answers: string[][]): Promise<void> {
+    const pending = this.pendingQuestions.get(id)
+    if (!pending) return
+    if (pending.form) {
+      if (!this.password || !this.server) throw new Error('engine not running')
+      const answer: Record<string, string | string[]> = {}
+      const keys = pending.keys ?? []
+      answers.forEach((values, index) => {
+        const key = keys[index] ?? `q${index}`
+        const mapping = pending.optionValues?.[index]
+        const mapped = values.map((value) => mapping?.[value] ?? value)
+        answer[key] = mapped.length === 1 ? (mapped[0] ?? '') : mapped
+      })
+      const res = await fetch(
+        `${this.server.url}/api/session/${encodeURIComponent(pending.sessionId)}/form/${encodeURIComponent(id)}/reply`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: basicAuthHeader(this.password),
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ answer }),
+          signal: AbortSignal.timeout(30000)
+        }
+      )
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '')
+        throw new Error(`form reply failed [${res.status}]: ${detail}`)
+      }
+      await res.body?.cancel()
+      this.pendingQuestions.delete(id)
+      return
+    }
+    const client = this.client
+    if (!client) throw new Error('engine not running')
+    if (pending.v2) {
+      await client.v2.session.question.reply({
+        sessionID: pending.sessionId,
+        requestID: id,
+        questionV2Reply: { answers }
+      })
+    } else {
+      await client.question.reply({ requestID: id, answers })
+    }
+    this.pendingQuestions.delete(id)
+  }
+
+  /** Пользователь отклонил вопрос модели. */
+  async questionReject(id: string): Promise<void> {
+    const pending = this.pendingQuestions.get(id)
+    if (!pending) return
+    if (pending.form) {
+      if (!this.password || !this.server) throw new Error('engine not running')
+      const res = await fetch(
+        `${this.server.url}/api/session/${encodeURIComponent(pending.sessionId)}/form/${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: basicAuthHeader(this.password) },
+          signal: AbortSignal.timeout(30000)
+        }
+      )
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '')
+        throw new Error(`form cancel failed [${res.status}]: ${detail}`)
+      }
+      await res.body?.cancel()
+      this.pendingQuestions.delete(id)
+      return
+    }
+    const client = this.client
+    if (!client) throw new Error('engine not running')
+    if (pending.v2) {
+      await client.v2.session.question.reject({
+        sessionID: pending.sessionId,
+        requestID: id
+      })
+    } else {
+      await client.question.reject({ requestID: id })
+    }
+    this.pendingQuestions.delete(id)
   }
 
   private async applyDefaultModel(model: string, timeoutMs: number): Promise<void> {
@@ -1461,6 +1560,101 @@ export class OpencodeEngine implements EngineLike {
           sessionId,
           error: summarizeError(data.error),
         })
+        return
+      }
+      // CLI 2.x рассылает вопросы через form с metadata.kind === 'question'.
+      case 'form.created': {
+        const form = data.form as {
+          id?: string
+          sessionID?: string
+          metadata?: { kind?: string }
+          fields?: Array<{
+            key?: string
+            title?: string
+            description?: string
+            type?: string
+            custom?: boolean
+            options?: Array<{ value?: string; label?: string; description?: string }>
+          }>
+        } | undefined
+        if (!form?.id || !form.sessionID || form.metadata?.kind !== 'question') return
+        const fields = form.fields ?? []
+        const request: QuestionRequest = {
+          id: form.id,
+          sessionId: form.sessionID,
+          questions: fields.map((field) => ({
+            header: field.title ?? '',
+            question: field.description ?? field.title ?? '',
+            options: (field.options ?? []).map((option) => ({
+              label: option.label ?? option.value ?? '',
+              description: option.description
+            })),
+            multiple: field.type === 'multiselect',
+            custom: field.custom !== false
+          }))
+        }
+        this.pendingQuestions.set(form.id, {
+          sessionId: form.sessionID,
+          v2: false,
+          form: true,
+          keys: fields.map((field, index) => field.key ?? `q${index}`),
+          optionValues: fields.map((field) => {
+            const map: Record<string, string> = {}
+            for (const option of field.options ?? []) {
+              map[option.label ?? option.value ?? ''] = option.value ?? option.label ?? ''
+            }
+            return map
+          })
+        })
+        this.emit({ type: 'question', request })
+        return
+      }
+      case 'form.replied':
+      case 'form.cancelled': {
+        const form = data.form as { id?: string } | undefined
+        const id = form?.id ?? (data.id as string) ?? ''
+        if (!id) return
+        this.pendingQuestions.delete(id)
+        this.emit({ type: 'question-resolved', id })
+        return
+      }
+      case 'question.asked':
+      case 'question.v2.asked': {
+        const id = (data.id as string) ?? ''
+        const sessionId = (data.sessionID as string) ?? ''
+        if (!id || !sessionId) return
+        const v2 = type === 'question.v2.asked'
+        const raw = (data.questions ?? []) as Array<{
+          header?: string
+          question?: string
+          options?: Array<{ label?: string; description?: string }>
+          multiple?: boolean
+        }>
+        const request: QuestionRequest = {
+          id,
+          sessionId,
+          questions: raw.map((q) => ({
+            header: q.header ?? '',
+            question: q.question ?? '',
+            options: (q.options ?? []).map((o) => ({
+              label: o.label ?? '',
+              description: o.description
+            })),
+            multiple: q.multiple
+          }))
+        }
+        this.pendingQuestions.set(id, { sessionId, v2 })
+        this.emit({ type: 'question', request })
+        return
+      }
+      case 'question.replied':
+      case 'question.v2.replied':
+      case 'question.rejected':
+      case 'question.v2.rejected': {
+        const id = (data.requestID as string) ?? ''
+        if (!id) return
+        this.pendingQuestions.delete(id)
+        this.emit({ type: 'question-resolved', id })
         return
       }
       default:

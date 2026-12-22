@@ -14,6 +14,9 @@ export interface Palette {
   userBubble: string
   errorBg: string
   errorText: string
+  /** Светло-зелёный фон для приоритетных и бесплатных моделей. */
+  goodBg: string
+  goodText: string
   inputBg: string
   disabledBtn: string
   disabledIcon: string
@@ -32,6 +35,8 @@ export const palettes: Record<ThemeMode, Palette> = {
     userBubble: '#f1f1ef',
     errorBg: '#fdecea',
     errorText: '#b3261e',
+    goodBg: '#dff3e4',
+    goodText: '#186b31',
     inputBg: '#ffffff',
     disabledBtn: '#e4e4e1',
     disabledIcon: '#9a9a96'
@@ -48,6 +53,8 @@ export const palettes: Record<ThemeMode, Palette> = {
     userBubble: '#26272e',
     errorBg: '#3a2320',
     errorText: '#f2b8b5',
+    goodBg: '#20432e',
+    goodText: '#9ce0ad',
     inputBg: '#202127',
     disabledBtn: '#2c2d35',
     disabledIcon: '#6a6b73'

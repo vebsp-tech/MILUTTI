@@ -14,7 +14,9 @@ export const IPC = {
   SessionFallbackSet: 'session:fallback:set',
   SessionEvents: 'session:events',
   ModelList: 'model:list',
+  ModelsFetch: 'models:fetch',
   BalanceGet: 'balance:get',
+  BillingHistory: 'billing:history',
   ProjectList: 'project:list',
   ProjectAdd: 'project:add',
   ProjectRemove: 'project:remove',
@@ -37,7 +39,25 @@ export const IPC = {
   BrowserBounds: 'browser:bounds',
   BrowserEvents: 'browser:events',
   AdminStatus: 'admin:status',
-  SoundPlay: 'sound:play'
+  SoundPlay: 'sound:play',
+  AccountStatus: 'account:status',
+  AccountLoginStart: 'account:login:start',
+  AccountLoginCancel: 'account:login:cancel',
+  AccountLogout: 'account:logout',
+  AccountOpenUrl: 'account:open-url',
+  AccountEvents: 'account:events',
+  PlanGet: 'plan:get',
+  QuestionReply: 'question:reply',
+  QuestionReject: 'question:reject',
+  QuestionEvents: 'question:events',
+  MediaImageGenerate: 'media:image:generate',
+  MediaVideoCreate: 'media:video:create',
+  MediaVideoStatus: 'media:video:status',
+  MediaSave: 'media:save',
+  MediaLoad: 'media:load',
+  BannerCompose: 'banner:compose',
+  BannerPlaceProduct: 'banner:place-product',
+  BannerInpaint: 'banner:inpaint'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -89,6 +109,8 @@ export interface SessionMessage {
 export interface SessionAttachment {
   uri: string
   name?: string
+  /** Имя сохранённого файла в каталоге медиа приложения. */
+  path?: string
 }
 
 export interface ModelInfo {
@@ -101,6 +123,299 @@ export interface ModelInfo {
 export type BalanceResult =
   | { ok: true; balance: number; budget?: { limit: number; used: number } }
   | { ok: false; error: string }
+
+/** Операция по балансу (списание, пополнение, возврат). */
+export interface BillingTransaction {
+  id: string
+  type: 'image' | 'video' | 'topup'
+  model?: string
+  amount: number
+  status: 'hold' | 'charged' | 'refunded'
+  createdAt: number
+  chargedAt?: number
+  refundedAt?: number
+}
+
+export type BillingHistoryResult =
+  | { ok: true; transactions: BillingTransaction[] }
+  | { ok: false; error: string }
+
+/** Статус аккаунта Milutti (по образцу device-code входа). */
+export type AccountState = 'signed-out' | 'authorizing' | 'signed-in'
+
+export interface AccountInfo {
+  id: string
+  email?: string
+  plan?: string
+}
+
+export interface DeviceCode {
+  deviceCode: string
+  userCode: string
+  verificationUrl: string
+  expiresIn: number
+  interval: number
+}
+
+export interface AccountStatus {
+  state: AccountState
+  account?: AccountInfo
+  device?: DeviceCode
+  error?: string
+}
+
+export type AccountEvent =
+  | { type: 'status'; status: AccountStatus }
+  | { type: 'device'; device: DeviceCode }
+
+/** План/лицензия пользователя, синхронизируемые с сервером. */
+export interface PlanSnapshot {
+  active: boolean
+  code?: string
+  name?: string
+  status?: string
+  balance?: number
+  credits?: number
+  trialEndsAt?: string
+  reason?: string
+}
+
+/** Запрос на выбор пользователя (инструмент question). */
+export interface QuestionOption {
+  label: string
+  description?: string
+}
+
+export interface QuestionItem {
+  header: string
+  question: string
+  options: QuestionOption[]
+  multiple?: boolean
+  /** Поле допускает произвольный текст пользователя вместо варианта. */
+  custom?: boolean
+}
+
+export interface QuestionRequest {
+  id: string
+  sessionId: string
+  questions: QuestionItem[]
+}
+
+export type QuestionEvent =
+  | { type: 'request'; request: QuestionRequest }
+  | { type: 'resolved'; id: string }
+
+/** Генерация изображения через платный шлюз MILUTTI. */
+export interface MediaImageRequest {
+  prompt: string
+  model: string
+  size?: string
+  n?: number
+  /** Входное изображение (data URL), например фото товара для фона. */
+  image?: string
+}
+
+export interface MediaImageResult {
+  ok: boolean
+  /** data:image/...;base64 — готовые картинки. */
+  images?: string[]
+  model?: string
+  error?: string
+}
+
+/** Генерация видео: задача создаётся, затем опрашивается до завершения. */
+export interface MediaVideoRequest {
+  prompt: string
+  model: string
+  /** Опционально: картинка для анимации (data URL). */
+  image?: string
+  size?: string
+  duration?: number
+  /** Соотношение сторон: 16:9, 9:16, 1:1 и т.п. */
+  aspectRatio?: string
+  /** Входные кадры: первый и/или последний. */
+  frames?: Array<{
+    dataUrl: string
+    type: 'first_frame' | 'last_frame'
+  }>
+  /** Выключаем звук, если провайдер блокирует генерацию по авторским правам. */
+  generateAudio?: boolean
+}
+
+export interface MediaVideoTask {
+  ok: boolean
+  id?: string
+  status?: 'queued' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
+  /** URL готового файла (иногда — data URL). */
+  url?: string
+  error?: string
+}
+
+export type VideoQuality = '480p' | '720p' | '1080p' | '4K'
+
+/** Сохранение сгенерированного медиа на диск для переживания перезапуска. */
+export interface MediaSaveRequest {
+  dataUrl: string
+  name: string
+  /** Папка проекта — туда кладём «Медиа». Без неё — каталог данных приложения. */
+  projectPath?: string
+}
+
+/** Произвольный размер баннера: «1920x630», «1080x1080», «1200x628» и т.п. */
+export type BannerSize = string
+
+export interface BannerDimensions {
+  width: number
+  height: number
+}
+
+const BANNER_SIZE_RE = /^(\d{2,4})\s*[xх×]\s*(\d{2,4})$/i
+
+/** Разбирает размер вида «1920x630» и проверяет разумные пределы. */
+export function parseBannerSize(raw: string | undefined | null): BannerDimensions | null {
+  if (typeof raw !== 'string') return null
+  const match = BANNER_SIZE_RE.exec(raw.trim())
+  if (!match) return null
+  const width = Number(match[1])
+  const height = Number(match[2])
+  if (width < 200 || height < 200 || width > 4096 || height > 4096) return null
+  return { width, height }
+}
+
+/** Размер, который принимает модель редактирования: обе стороны кратны 16. */
+export function bannerEditSize(size: BannerSize): string {
+  const d = parseBannerSize(size) ?? { width: 1920, height: 630 }
+  const round = (n: number): number => Math.min(2048, Math.max(64, Math.ceil(n / 16) * 16))
+  return `${round(d.width)}x${round(d.height)}`
+}
+
+/**
+ * Сборка баннера: AI рисует фон вместе с надписями (одно поле «текст»),
+ * а юртекст верстается кодом — он должен быть абсолютно точным.
+ */
+export interface BannerConfig {
+  /** Фон с надписями от модели (data:image/...;base64). */
+  background: string
+  size: BannerSize
+  /** Строки надписей — для справки и будущих пересборок. */
+  text?: string[]
+  /** Юртекст — верстается кодом без изменений. */
+  legal?: string[]
+  gold?: [number, number, number] | 'auto'
+  layout?: Record<string, unknown>
+}
+
+export interface BannerResult {
+  ok: boolean
+  /** Готовый баннер PNG (data:image/png;base64). */
+  dataUrl?: string
+  /** Тот же баннер в WebP — легче для скачивания. */
+  webpDataUrl?: string
+  width?: number
+  height?: number
+  error?: string
+}
+
+/** Модель, которая умеет редактировать изображение по маске (inpainting). */
+export const BANNER_INPAINT_MODEL = 'openai/gpt-image-2.6-flare'
+
+/**
+ * Inpainting фона под товар: модель перерисовывает ткань вокруг кольца
+ * (складки, тени, отражение), исходные пиксели товара вклеиваются поверх.
+ */
+export interface BannerInpaintRequest {
+  /** Чистый фон без предметов (data:image/...;base64). */
+  background: string
+  /** Исходное фото товара (data:image/...;base64). */
+  product: string
+  size: BannerSize
+  /** Что нарисовать вокруг товара. */
+  prompt: string
+  productHeight?: number
+  centerX?: number
+  centerY?: number
+}
+
+/** Наложение исходного фото товара на сгенерированный фон — без перерисовки товара. */
+export interface BannerPlaceProductRequest {
+  /** Чистый фон без предметов (data:image/...;base64). */
+  background: string
+  /** Исходное фото товара (data:image/...;base64). */
+  product: string
+  size: BannerSize
+  productHeight?: number
+  centerX?: number
+  centerY?: number
+}
+
+export interface MediaLoadRequest {
+  path: string
+  projectPath?: string
+}
+
+export interface MediaSaveResult {
+  ok: boolean
+  /** Имя файла внутри каталога медиа (без путей). */
+  path?: string
+  error?: string
+}
+
+export interface MediaModelInfo {
+  id: string
+  name: string
+  description?: string
+  /** Ориентировочная цена провайдера за 1 секунду по качествам, ₽ (видео). */
+  prices?: Partial<Record<VideoQuality, number>>
+  /** Ориентировочная цена провайдера за одну картинку, ₽. */
+  imagePrice?: number
+  /** Принимает входные кадры (frame_images: первый и/или последний). */
+  supportsFrames?: boolean
+  /** Размеры видео, которые реально принимает модель (поле size). */
+  sizes?: string[]
+}
+
+/**
+ * Наценка Milutti поверх стоимости провайдера. Должна совпадать с MARKUP в
+ * apps/server/src/index.mjs — обе цены (в UI и при списании) считаются как
+ * ceil(цена провайдера × BILLING_MARKUP).
+ */
+export const BILLING_MARKUP = 1.5
+
+/** Модели генерации изображений, доступные через шлюз. */
+export const IMAGE_MODELS: MediaModelInfo[] = [
+  { id: 'tencent/hy-image-v3.5-preview', name: 'HY Image 3.5 (бюджетная)', description: 'Самая экономная модель в каталоге. Подойдёт для черновиков и простых сцен.', imagePrice: 4 },
+  { id: 'tencent/hy-world-2.1-panorama', name: 'HY World 2.1 Panorama (бюджетная)', description: 'Панорамные и широкие сцены от Tencent. Хороша для пейзажей и обзорных кадров.', imagePrice: 2.5 },
+  { id: 'recraft/recraft-v4.1-flash', name: 'Recraft V4.1 Flash (бюджетная)', description: 'Быстрая и дешёвая модель от Recraft. Хороша для идей и простых иллюстраций.', imagePrice: 2.5 },
+  { id: 'black-forest-labs/flux-3-image-klein', name: 'FLUX 3 Klein (бюджетная)', description: 'Облегчённая версия FLUX — низкая цена при хорошем качестве.', imagePrice: 3 },
+  { id: 'krea/krea-2-medium-turbo', name: 'Krea 2 Medium Turbo (бюджетная)', description: 'Быстрая генерация по приятной цене. Для повседневных картинок.', imagePrice: 4.5 },
+  { id: 'qwen/qwen-image-2.1-turbo', name: 'Qwen Image 2.1 Turbo (бюджетная)', description: 'Экономичная модель Qwen с хорошей детализацией.', imagePrice: 5 },
+  { id: 'bytedance-seed/seedream-5-0-flash', name: 'Seedream 5.0 Flash (бюджетная)', description: 'Быстрая версия Seedream — аккуратные детали за небольшие деньги.', imagePrice: 5 },
+  { id: 'qwen/qwen-image-3-pro', name: 'Qwen Image 3 Pro', description: 'Детальные сцены и работа с текстом на изображении. Полезна для сложных композиций.', imagePrice: 5.72 },
+  { id: 'sourceful/riverflow-v2-fast', name: 'Riverflow V2 Fast', description: 'Необычные стили и быстрая генерация от Sourceful.', imagePrice: 6 },
+  { id: 'bytedance-seed/seedream-4.5', name: 'Seedream 4.5', description: 'Проверенная модель ByteDance с приятной стилизацией.', imagePrice: 10 },
+  { id: 'openai/gpt-image-2.6-flare', name: 'GPT Image 2.6 Flare', description: 'Универсальная по умолчанию: точно следует описанию, хорошо держит текст на картинке. Выбирай, если нужен предсказуемый результат.', imagePrice: 12.34 },
+  { id: 'black-forest-labs/flux.2-klein-4b', name: 'FLUX 2 Klein', description: 'Быстрая и экономная модель. Подойдёт для черновиков, идей и простых картинок, когда важна скорость.', imagePrice: 15 },
+  { id: 'microsoft/mai-image-2.7-flash', name: 'MAI Image 2.7 Flash', description: 'Оперативная генерация от Microsoft. Выбирай, когда нужно быстро получить результат.', imagePrice: 15 },
+  { id: 'bytedance-seed/seedream-5-0-lite', name: 'Seedream 5.0 Lite', description: 'Аккуратные детали и приятная стилизация. Хороша для иллюстраций и дизайна.', imagePrice: 18.97 },
+  { id: 'openai/gpt-image-2.6-sunburst', name: 'GPT Image 2.6 Sunburst', description: 'Более выразительная и яркая подача. Хороша для постеров, обложек и стилизованных сцен.', imagePrice: 22.39 }
+]
+
+/** Модели генерации видео, доступные через шлюз. */
+export const VIDEO_MODELS: MediaModelInfo[] = [
+  { id: 'x-ai/grok-imagine-video-1.5-lite', name: 'Grok Imagine 1.5 Lite (бюджетная)', description: 'Облегчённая версия Grok — одна из самых дешёвых в каталоге.', prices: { '480p': 2.74, '720p': 4.11, '1080p': 18.95 } },
+  { id: 'bytedance/seedance-2.0-mini', name: 'Seedance 2.0 Mini (бюджетная)', description: 'Облегчённая версия Seedance для черновиков и простых сцен.', prices: { '480p': 4, '720p': 8 }, supportsFrames: true, sizes: ['480x480', '640x480', '854x480', '1120x480', '480x640', '480x854', '720x720', '960x720', '1280x720', '1680x720', '720x960', '720x1280'] },
+  { id: 'google/veo-3.1-lite', name: 'Veo 3.1 Lite (бюджетная)', description: 'Облегчённый Veo с хорошим соотношением цены и качества.', prices: { '720p': 4.11, '1080p': 6.74 }, sizes: ['1280x720', '720x1280', '1920x1080', '1080x1920'] },
+  { id: 'x-ai/grok-imagine-video', name: 'Grok Imagine Video (бюджетная)', description: 'Креативные сцены от xAI по низкой цене.', prices: { '480p': 6.74, '720p': 9.47 }, sizes: ['854x480', '1280x720', '480x854', '720x1280', '480x480', '720x720', '640x480', '960x720', '480x640', '720x960', '720x480', '1080x720', '480x720', '720x1080', '1120x480', '1680x720', '1200x480', '1800x720'] },
+  { id: 'minimax/hailuo-3', name: 'Hailuo 3', description: 'Плавное движение и реалистичные люди. Лучше всего для сцен с персонажами.', prices: { '480p': 6.74, '1080p': 11.58 } },
+  { id: 'alibaba/wan-3.0', name: 'Wan 3.0', description: 'Детализированные сцены и движения от Alibaba. Хороша для пейзажей и сложных сцен.', prices: { '480p': 6.74, '720p': 13.68, '1080p': 27.37 }, supportsFrames: true },
+  { id: 'bytedance/seedance-2.0-fast', name: 'Seedance 2.0 Fast (бюджетная)', description: 'Быстрая версия Seedance для черновиков — дешевле полной модели.', prices: { '480p': 7, '720p': 16 }, supportsFrames: true, sizes: ['480x480', '640x480', '854x480', '1120x480', '480x640', '480x854', '720x720', '960x720', '1280x720', '1680x720', '720x960', '720x1280'] },
+  { id: 'alibaba/wan-3.0-prime', name: 'Wan 3.0 Prime', description: 'Улучшенная Wan с более детальным движением.', prices: { '480p': 9.16, '720p': 18.95, '1080p': 37.89 }, supportsFrames: true },
+  { id: 'google/veo-3.1-fast', name: 'Veo 3.1 Fast', description: 'Быстрая генерация от Google, видео со звуком. Хороша, когда важна скорость.', prices: { '720p': 11.58, '1080p': 13.68, '4K': 33.68 }, sizes: ['1280x720', '1080x1920', '1920x1080', '720x1280', '3840x2160', '2160x3840'] },
+  { id: 'x-ai/grok-imagine-video-1.5', name: 'Grok Imagine Video 1.5', description: 'Креативные и необычные сцены от xAI. Для экспериментов и нестандартных идей.', prices: { '480p': 11.58, '720p': 18.95, '1080p': 33.68 } },
+  { id: 'bytedance/seedance-2.6', name: 'Seedance 2.6', description: 'Универсальная по умолчанию: гибкие сцены, качество до 4K, со звуком.', prices: { '480p': 14, '720p': 54, '1080p': 132, '4K': 215 }, supportsFrames: true, sizes: ['1280x720', '1112x834', '960x960', '834x1112', '720x1280', '1470x630', '1920x1080', '1664x1248', '1440x1440', '1248x1664', '1080x1920', '2206x946', '3840x2160', '3326x2494', '2880x2880', '2494x3326', '2160x3840', '4398x1886'] },
+  { id: 'kwaivgi/kling-v4.0-flash', name: 'Kling 4.0 Flash (бюджетная)', description: 'Быстрая версия Kling дешевле обычной.', prices: { '720p': 20 }, sizes: ['1280x720', '720x1280', '720x720', '960x720', '720x960', '1680x720'] },
+  { id: 'kwaivgi/kling-v4.0', name: 'Kling 4.0', description: 'Кинематографичные планы и выразительное движение, со звуком. Для «красиво и как в кино».', prices: { '720p': 33, '1080p': 50, '4K': 115 }, sizes: ['1280x720', '720x1280', '720x720', '960x720', '720x960', '1680x720', '1920x1080', '1080x1920', '1080x1080', '1440x1080', '1080x1440', '2520x1080', '3840x2160', '2160x3840', '2160x2160', '2880x2160', '2160x2880', '5040x2160'] }
+]
 
 export type SessionEvent =
   | { type: 'message'; sessionId: string; messageId: string; message: SessionMessage }
@@ -116,6 +431,9 @@ export type SessionEvent =
   | { type: 'error'; sessionId: string; error: string }
   /** Промежуточные размышления модели. text — полный накопленный текст. */
   | { type: 'reasoning'; sessionId: string; text: string }
+  /** Модель просит пользователя выбрать вариант(ы). */
+  | { type: 'question'; request: QuestionRequest }
+  | { type: 'question-resolved'; id: string }
 
 export type ProviderId =
   | 'groq'
@@ -123,6 +441,7 @@ export type ProviderId =
   | 'github-copilot'
   | 'openrouter'
   | 'google'
+  | 'openai'
   | 'proxyapi'
 
 export type BillingMode = 'paid' | 'free'
@@ -162,6 +481,7 @@ const PROVIDER_NPM: Record<ProviderId, string | undefined> = {
   'github-copilot': '@ai-sdk/openai-compatible',
   openrouter: '@openrouter/ai-sdk-provider',
   google: '@ai-sdk/google',
+  openai: '@ai-sdk/openai',
   proxyapi: '@ai-sdk/openai-compatible'
 }
 
@@ -171,6 +491,7 @@ const PROVIDER_ENV: Record<ProviderId, string> = {
   'github-copilot': 'COPILOT_GITHUB_TOKEN',
   openrouter: 'OPENROUTER_API_KEY',
   google: 'GOOGLE_API_KEY',
+  openai: 'OPENAI_API_KEY',
   proxyapi: 'PROXYAPI_API_KEY'
 }
 
@@ -246,23 +567,58 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderMeta> = {
     hint: 'Бесплатный тариф AI Studio: ключ выдаётся бесплатно, лимиты по запросам/мин и /день. Контекст до 1M токенов.',
     keysUrl: 'https://aistudio.google.com/apikey'
   },
+  openai: {
+    label: 'OpenAI',
+    envKey: 'OPENAI_API_KEY',
+    npm: '@ai-sdk/openai',
+    baseURL: 'https://api.openai.com/v1',
+    models: [
+      'openai/gpt-5.4',
+      'openai/gpt-5.1',
+      'openai/gpt-4.1'
+    ],
+    hint: 'Прямые запросы к OpenAI по вашему ключу, без наценки.',
+    keysUrl: 'https://platform.openai.com/api-keys'
+  },
   proxyapi: {
-    label: 'ProxyAPI',
+    label: 'Milutti',
     envKey: 'PROXYAPI_API_KEY',
     npm: '@ai-sdk/openai-compatible',
     baseURL: 'https://api.proxyapi.ru/v1',
     models: [
-      'proxyapi/deepseek/deepseek-v4.1-flash',
       'proxyapi/tencent/hy4-flash',
+      'proxyapi/deepseek/deepseek-v4.1-flash',
       'proxyapi/z-ai/glm-5.4',
       'proxyapi/moonshotai/kimi-k3.1-pro',
       'proxyapi/qwen/qwen4-max',
       'proxyapi/openai/gpt-5.4'
     ],
     chainModel: 'proxyapi/tencent/hy4-flash',
-    hint: 'Платный провайдер proxyapi.ru: рублёвый баланс, один ключ на все модели.',
-    keysUrl: 'https://proxyapi.ru'
+    hint: 'Запросы идут через Milutti, без vpn'
   }
+}
+
+/** Модель провайдера по умолчанию: для Milutti это всегда hy4-flash. */
+export function defaultModelForProvider(id: ProviderId): string {
+  const info = PROVIDER_INFO[id]
+  return info.chainModel ?? info.models[0] ?? DEFAULT_SETTINGS.model
+}
+
+/**
+ * Модели, которые выделяем светло-зелёным фоном:
+ * hy4-flash в Milutti и все бесплатные модели OpenRouter (суфикс :free).
+ */
+export function isPreferredModel(provider: ProviderId, model: string): boolean {
+  if (provider === 'proxyapi') return model === PROVIDER_INFO.proxyapi.chainModel
+  if (provider === 'openrouter') return model.toLowerCase().includes(':free')
+  return false
+}
+
+/** Сортировка списка моделей: приоритетные (зелёные) идут первыми. */
+export function sortPreferredModels(provider: ProviderId, models: string[]): string[] {
+  return [...new Set(models)].sort(
+    (a, b) => Number(isPreferredModel(provider, b)) - Number(isPreferredModel(provider, a))
+  )
 }
 
 export const FALLBACK_CHAIN: ProviderId[] = ['groq', 'cerebras', 'github-copilot', 'openrouter', 'google']
@@ -355,6 +711,8 @@ export interface AppSettings {
   launchOnStartup: boolean
   accentColor: string
   apiKeys: Partial<Record<ProviderId, string>>
+  /** VIP-режим: работа напрямую с провайдерами, без биллинга Milutti. */
+  vipMode: boolean
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -366,13 +724,21 @@ export const DEFAULT_SETTINGS: AppSettings = {
   automation: 'auto',
   launchOnStartup: false,
   accentColor: '#6c3d98',
-  apiKeys: {}
+  apiKeys: {},
+  vipMode: false
 }
 
 export interface SettingsSaveResult {
   ok: boolean
   settings: AppSettings
   engineRestarted: boolean
+  error?: string
+}
+
+/** Результат загрузки всех моделей провайдера (только VIP-режим). */
+export interface ModelsFetchResult {
+  ok: boolean
+  models: string[]
   error?: string
 }
 
@@ -427,7 +793,9 @@ export interface IpcApi {
   sessionModelSet(sessionId: string, model: string): Promise<void>
   sessionFallbackSet(chain: string[]): Promise<void>
   modelList(): Promise<ModelInfo[]>
+  modelsFetch(provider: ProviderId, apiKey: string): Promise<ModelsFetchResult>
   balanceGet(): Promise<BalanceResult>
+  billingHistory(): Promise<BillingHistoryResult>
   onSessionEvent(listener: (event: SessionEvent) => void): () => void
   projectList(): Promise<ProjectInfo[]>
   projectAdd(): Promise<ProjectInfo | null>
@@ -452,6 +820,24 @@ export interface IpcApi {
   onBrowserEvent(listener: (event: BrowserEvent) => void): () => void
   adminStatus(): Promise<boolean>
   soundPlay(): Promise<void>
+  accountStatus(): Promise<AccountStatus>
+  accountLoginStart(): Promise<AccountStatus>
+  accountLoginCancel(): Promise<void>
+  accountLogout(): Promise<void>
+  accountOpenUrl(url: string): Promise<void>
+  onAccountEvent(listener: (event: AccountEvent) => void): () => void
+  planGet(): Promise<PlanSnapshot>
+  questionReply(id: string, answers: string[][]): Promise<void>
+  questionReject(id: string): Promise<void>
+  onQuestionEvent(listener: (event: QuestionEvent) => void): () => void
+  mediaImageGenerate(req: MediaImageRequest): Promise<MediaImageResult>
+  mediaVideoCreate(req: MediaVideoRequest): Promise<MediaVideoTask>
+  mediaVideoStatus(id: string): Promise<MediaVideoTask>
+  mediaSave(req: MediaSaveRequest): Promise<MediaSaveResult>
+  mediaLoad(req: MediaLoadRequest): Promise<string>
+  bannerCompose(req: BannerConfig): Promise<BannerResult>
+  bannerPlaceProduct(req: BannerPlaceProductRequest): Promise<BannerResult>
+  bannerInpaint(req: BannerInpaintRequest): Promise<BannerResult>
 }
 
 export const IPC_API_KEY = '__miluttiIpcApi__'

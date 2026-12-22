@@ -40,3 +40,16 @@ coverage/
 # Local binaries and private notes
 *.exe
 ANALOG-PLAN.md
+
+# Server runtime: ключи и данные пользователей — только локально
+apps/server/data/
+
+# Python-кэши баннера
+__pycache__/
+*.pyc
+
+# Локальные тестовые материалы и сгенерированные медиа
+Медиа/
+banner-preview.png
+PL5380721.970.jpg
+photo_2026-12-18_14-45-32.jpg

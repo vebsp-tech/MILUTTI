@@ -5,6 +5,8 @@ import {
   FALLBACK_CHAIN,
   BILLING_INFO,
   PROVIDER_INFO,
+  defaultModelForProvider,
+  parseBannerSize,
   assessComplexity,
   buildFallbackChain,
   type AppSettings,
@@ -15,13 +17,16 @@ import {
   type ModelInfo,
   type ProjectInfo,
   type ProviderId,
+  type QuestionRequest,
   type SessionEvent,
   type SessionInfo,
   type SessionAttachment,
+  VIDEO_MODELS,
   type SettingsSaveResult,
   type UpdateStatus
 } from '@milutti/shared'
-import { chooseAutoModel } from './lib/modelSelection'
+import { chooseAutoModel, modelProvider } from './lib/modelSelection'
+import { modelCommandHelp, parseModelCommand } from './lib/modelCommands'
 import {
   AnsweredIcon,
   BusyIcon,
@@ -29,6 +34,7 @@ import {
   IconChat,
   IconFolder,
   IconGlobe,
+  IconImage,
   IconMic,
   IconMoon,
   IconPencil,
@@ -42,6 +48,27 @@ import { RichText } from './components/RichText'
 import { AttachmentStrip, ToolCallChip, TypingIndicator, typingKeyframes } from './components/ChatParts'
 import { SettingsView } from './components/SettingsView'
 import { UpdateBanner } from './components/UpdateBanner'
+import { AccountPanel } from './components/AccountPanel'
+import { QuestionDialog, type QuestionFlow } from './components/QuestionDialog'
+import { MediaConfirmDialog } from './components/MediaConfirmDialog'
+import { BannerConfirmDialog } from './components/BannerConfirmDialog'
+import { MediaView } from './components/MediaView'
+import { ChatModelControls } from './components/ChatModelControls'
+import { MEDIA_COMMAND_HELP, parseMediaCommand, type MediaCommand } from './lib/mediaCommands'
+import {
+  BANNER_COMMAND_HELP,
+  BANNER_DEFAULT_TEXT,
+  bannerBackgroundPrompt,
+  bannerGenerationCost,
+  bannerImageSize,
+  bannerPhotoPrompt,
+  bannerInpaintPrompt,
+  bannerWithPhotoCost,
+  parseBannerCommand,
+  type BannerCommand,
+  type BannerSize
+} from './lib/bannerCommands'
+import { loadStoredMedia, saveStoredMedia } from './lib/mediaStorage'
 import {
   ACCENT_KEY,
   BROWSER_MAX,
@@ -58,7 +85,6 @@ import {
 import { appendSystemNotice, type ChatEntry, type PendingItem } from './lib/chat'
 import {
   attachmentMime,
-  formatBalance,
   formatMessageTime,
   formatRelativeTime,
   isImageMime,
@@ -120,11 +146,33 @@ function App(): React.ReactElement {
     void api.adminStatus().then(setIsSuperAdmin).catch(() => setIsSuperAdmin(false))
   }, [])
   const [engine, setEngine] = useState<EngineStatus | null>(null)
+  const [questionFlow, setQuestionFlow] = useState<QuestionFlow | null>(null)
+  const customAnswerRef = useRef<QuestionFlow | null>(null)
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [attachments, setAttachments] = useState<SessionAttachment[]>([])
   const [chat, setChat] = useState<ChatEntry[]>([])
+  const [mediaConfirm, setMediaConfirm] = useState<{
+    sessionId: string
+    command: MediaCommand
+    source: string
+    files: SessionAttachment[]
+  } | null>(null)
+  // Баннер из чата: последний фон и тексты переиспользуются при смене размера.
+  const lastBannerRef = useRef<{
+    background: string
+    text: string[]
+    legal: string[]
+    layout?: Record<string, unknown>
+  } | null>(null)
+  const [bannerConfirm, setBannerConfirm] = useState<{
+    sessionId: string
+    command: BannerCommand
+    source: string
+    hasPhoto: boolean
+    files: SessionAttachment[]
+  } | null>(null)
   const [chatSearch, setChatSearch] = useState('')
   const [sessionBusy, setSessionBusy] = useState<Record<string, boolean>>({})
   const [sessionAnswered, setSessionAnswered] = useState<Record<string, boolean>>({})
@@ -141,7 +189,7 @@ function App(): React.ReactElement {
   const [renaming, setRenaming] = useState<
     { kind: 'chat' | 'project'; id: string; value: string } | null
   >(null)
-  const [view, setView] = useState<'chat' | 'settings' | 'browser'>('chat')
+  const [view, setView] = useState<'chat' | 'settings' | 'media' | 'browser'>('chat')
   const [browserUrl, setBrowserUrl] = useState('')
   const [browserTitle, setBrowserTitle] = useState('Браузер')
   const [browserLoading, setBrowserLoading] = useState(false)
@@ -182,6 +230,9 @@ function App(): React.ReactElement {
   const autoScrollRef = useRef(true)
   const activeIdRef = useRef<string | null>(null)
   activeIdRef.current = activeId
+  const activeProjectPathRef = useRef<string | undefined>(undefined)
+  activeProjectPathRef.current = activeProject?.path
+  const inlineHandledRef = useRef<Set<string>>(new Set())
   // Захватываем проект до запуска эффектов: эффект сохранения ещё не успел
   // перезаписать сохранённое значение при монтировании.
   const initialProjectIdRef = useRef<string | null>(recallActiveProject())
@@ -191,7 +242,57 @@ function App(): React.ReactElement {
   const sendingRef = useRef(false)
   /** Занятость по сессиям: ответ в одном чате не блокирует остальные. */
   const busyBySessionRef = useRef<Record<string, boolean>>({})
+  /** Сообщения с медиа из чатов — живут отдельно от истории движка. */
+  const mediaBySessionRef = useRef<Record<string, ChatEntry[]>>({})
+  const mediaPollRef = useRef<Record<string, ReturnType<typeof setInterval>>>({})
   const drainRef = useRef<(sessionId?: string) => void>(() => {})
+
+  /** Сохраняем только ссылки на файлы — сами данные уже на диске. */
+  const persistMedia = (): void => {
+    const store: Record<string, Array<{
+      key: string; role: 'user' | 'assistant' | 'system'; content: string; ts: number
+      attachments: Array<{ name?: string; path: string }>
+    }>> = {}
+    for (const [sessionId, entries] of Object.entries(mediaBySessionRef.current)) {
+      store[sessionId] = entries
+        .filter((e) => !e.mediaPending)
+        .map((e) => ({
+          key: e.key,
+          role: e.role,
+          content: e.content,
+          ts: e.ts,
+          attachments: (e.attachments ?? [])
+            .filter((a) => a.path)
+            .map((a) => ({ name: a.name, path: a.path as string }))
+        }))
+    }
+    saveStoredMedia(store)
+  }
+
+  /** Поднимаем сохранённые сообщения с диска при открытии чата. */
+  const hydrateStoredMedia = async (sessionId: string, projectPath?: string): Promise<ChatEntry[]> => {
+    const stored = loadStoredMedia()[sessionId] ?? []
+    const entries: ChatEntry[] = []
+    for (const m of stored) {
+      const attachments: SessionAttachment[] = []
+      for (const a of m.attachments) {
+        try {
+          const uri = await api.mediaLoad({ path: a.path, projectPath })
+          attachments.push({ uri, name: a.name, path: a.path })
+        } catch {
+          /* файл мог быть удалён — пропускаем */
+        }
+      }
+      entries.push({
+        key: m.key,
+        role: m.role,
+        content: m.content,
+        ts: m.ts,
+        attachments: attachments.length > 0 ? attachments : undefined
+      })
+    }
+    return entries
+  }
   const idleWaitersRef = useRef<Map<string, () => void>>(new Map())
   const micRecorderRef = useRef<MediaRecorder | null>(null)
   const micChunksRef = useRef<Blob[]>([])
@@ -365,14 +466,18 @@ function App(): React.ReactElement {
       setShowJumpButton(false)
       try {
         const history = await api.sessionMessages(id, activeProject?.path)
-        setChat(
-          history.map((m, i) => ({
+        if (!mediaBySessionRef.current[id]) {
+          mediaBySessionRef.current[id] = await hydrateStoredMedia(id, activeProject?.path)
+        }
+        setChat([
+          ...history.map((m, i) => ({
             key: `hist-${i}-${m.ts}`,
             role: m.role,
             content: m.content,
             ts: m.ts
-          }))
-        )
+          })),
+          ...(mediaBySessionRef.current[id] ?? [])
+        ])
       } catch (err) {
         appendSystemNotice(
           setChat,
@@ -398,6 +503,8 @@ function App(): React.ReactElement {
   selectChatRef.current = selectChat
 
   const openProject = useCallback(async (p: ProjectInfo | null): Promise<void> => {
+    // Медиа привязано к папке проекта — при смене проекта кэш надо сбросить.
+    mediaBySessionRef.current = {}
     setActiveProject(p)
     setActiveId(null)
     setChat([])
@@ -501,6 +608,75 @@ function App(): React.ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine?.state, dynamicModels.length])
 
+  // Вопросы модели: показываем по одному, «Свой ответ» пишется в чат.
+  useEffect(() => {
+    return api.onQuestionEvent((event) => {
+      if (event.type === 'request') {
+        const request: QuestionRequest = event.request
+        customAnswerRef.current = null
+        setQuestionFlow({
+          request,
+          step: 0,
+          answers: request.questions.map(() => [])
+        })
+      } else {
+        customAnswerRef.current = null
+        setQuestionFlow(null)
+      }
+    })
+  }, [api])
+
+  const questionNext = (values: string[]): void => {
+    const flow = questionFlow
+    if (!flow) return
+    const answers = flow.answers.map((item) => [...item])
+    answers[flow.step] = values
+    if (flow.step + 1 < flow.request.questions.length) {
+      setQuestionFlow({ ...flow, step: flow.step + 1, answers })
+      return
+    }
+    void api.questionReply(flow.request.id, answers).catch(() => {})
+    setQuestionFlow(null)
+  }
+
+  const questionCustom = (): void => {
+    if (!questionFlow) return
+    customAnswerRef.current = questionFlow
+    setQuestionFlow(null)
+    appendSystemNotice(
+      setChat,
+      'question',
+      'Напиши свой ответ в чате — он уйдёт модели как ответ на вопрос.'
+    )
+    requestAnimationFrame(() => draftRef.current?.focus())
+  }
+
+  const questionRejectCurrent = (): void => {
+    const flow = questionFlow
+    if (!flow) return
+    void api.questionReject(flow.request.id).catch(() => {})
+    customAnswerRef.current = null
+    setQuestionFlow(null)
+  }
+
+  /** Служебный маркер [[файл:имя]] в ответе модели → вложение из папки «Медиа». */
+  const resolveInlineFile = (text: string, key: string): void => {
+    const match = /\[\[файл:([a-zA-Z0-9_.-]+)\]\]/.exec(text)
+    if (!match) return
+    if (inlineHandledRef.current.has(key)) return
+    inlineHandledRef.current.add(key)
+    const name = match[1] ?? ''
+    void api.mediaLoad({ path: name, projectPath: activeProjectPathRef.current }).then((uri) => {
+      setChat((prev) => prev.map((entry) => entry.key === key
+        ? {
+            ...entry,
+            content: entry.content.replace(match[0], '').trim(),
+            attachments: [...(entry.attachments ?? []), { uri, name }]
+          }
+        : entry))
+    }).catch(() => { /* файл не найден — оставляем текст как есть */ })
+  }
+
   useEffect(() => {
     const off = api.onSessionEvent((event: SessionEvent) => {
       if (event.type === 'message-start') {
@@ -546,6 +722,7 @@ function App(): React.ReactElement {
           else next[idx] = entry
           return next
         })
+        resolveInlineFile(event.text, event.messageId)
         return
       }
       if (event.type === 'message') {
@@ -581,6 +758,7 @@ function App(): React.ReactElement {
           }
           return [...prev, entry]
         })
+        resolveInlineFile(event.message.content, event.messageId)
         return
       }
       if (event.type === 'status') {
@@ -709,11 +887,28 @@ function App(): React.ReactElement {
     return off
   }, [])
 
+  // Разбор уже загруженных/отправленных сообщений с маркером [[файл:…]] —
+  // чтобы картинка появлялась даже в ответе, который уже висит в ленте.
+  useEffect(() => {
+    chat.forEach((entry) => resolveInlineFile(entry.content, entry.key))
+  }, [chat])
+
   useEffect(() => {
     const el = chatScrollRef.current
     if (!el || !autoScrollRef.current) return
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }, [chat])
+
+  // При возврате из настроек/медиа/браузера лента монтируется заново —
+  // прокручиваем к последнему сообщению, а не показываем самые первые.
+  useEffect(() => {
+    if (view !== 'chat') return
+    const el = chatScrollRef.current
+    if (!el) return
+    autoScrollRef.current = true
+    setShowJumpButton(false)
+    el.scrollTop = el.scrollHeight
+  }, [view])
 
   const scrollToBottom = (): void => {
     const el = chatScrollRef.current
@@ -848,9 +1043,54 @@ function App(): React.ReactElement {
       ...prev,
       provider: p,
       apiKey: prev.apiKeys[p] ?? '',
-      model: PROVIDER_INFO[p].models[0] ?? prev.model
+      model: defaultModelForProvider(p)
     }))
     setSettingsNotice(null)
+  }
+
+  /** VIP: применить провайдера и модель к текущему чату и сохранить как default. */
+  const switchModel = async (provider: ProviderId, model: string): Promise<boolean> => {
+    if (!settings.vipMode || !isSuperAdmin) {
+      appendSystemNotice(setChat, 'media', 'Ручной выбор модели доступен в VIP-режиме.')
+      return false
+    }
+    const key = (settings.apiKeys[provider] ?? '').trim()
+    if (!key) {
+      appendSystemNotice(
+        setChat,
+        'media',
+        `У провайдера «${PROVIDER_INFO[provider].label}» нет ключа — добавь его в Настройках.`
+      )
+      return false
+    }
+    try {
+      const res = await api.settingsSave({ ...settings, provider, model, apiKey: key })
+      if (!res.ok) {
+        appendSystemNotice(setChat, 'media', `Не удалось переключить: ${res.error ?? 'ошибка сохранения'}`)
+        return false
+      }
+      setSettings(res.settings)
+      setSettingsDraft(res.settings)
+      if (activeId) {
+        await api.sessionModelSet(activeId, model)
+        setSessionModels((m) => ({ ...m, [activeId]: model }))
+      }
+      appendSystemNotice(
+        setChat,
+        'media',
+        `Модель: ${model} · провайдер: ${PROVIDER_INFO[provider].label}.` +
+          (res.error ? ` Движок перезапустится при следующем запуске: ${res.error}` : '')
+      )
+      balanceRefreshRef.current()
+      return true
+    } catch (err) {
+      appendSystemNotice(
+        setChat,
+        'media',
+        `Ошибка переключения: ${err instanceof Error ? err.message : String(err)}`
+      )
+      return false
+    }
   }
 
   const applyBilling = async (nextBilling: BillingMode): Promise<boolean> => {
@@ -867,7 +1107,7 @@ function App(): React.ReactElement {
     let targetModel: string
     if (nextBilling === 'paid') {
       targetProvider = 'proxyapi'
-      targetModel = PROVIDER_INFO.proxyapi.chainModel ?? PROVIDER_INFO.proxyapi.models[0]
+      targetModel = defaultModelForProvider('proxyapi')
     } else {
       const currentProvider = settings.model.slice(
         0,
@@ -941,13 +1181,16 @@ function App(): React.ReactElement {
 
   const switchBilling = async (next: BillingMode): Promise<void> => {
     if (next === billing || toggleSwitching) return
-    if (next === 'paid' && !(settings.apiKeys.proxyapi ?? '').trim()) {
-      appendSystemNotice(
-        setChat,
-        'togglekey',
-        'Для режима «Платно» нужен ключ доступа. Откройте настройки (шестерёнка внизу слева) и добавьте ключ, чтобы включить.'
-      )
-      return
+    if (next === 'paid') {
+      const account = await api.accountStatus().catch(() => ({ state: 'signed-out' as const }))
+      if (account.state !== 'signed-in') {
+        appendSystemNotice(
+          setChat,
+          'togglekey',
+          'Для режима «Платно» войди в аккаунт Milutti — нажми «Войти» в правой части шапки.'
+        )
+        return
+      }
     }
     await applyBilling(next)
   }
@@ -1145,6 +1388,306 @@ function App(): React.ReactElement {
     if (draftRef.current) draftRef.current.style.height = 'auto'
   }
 
+  /** Добавляет/обновляет сообщение с медиа и запоминает его для этого чата. */
+  const upsertMediaEntry = (sessionId: string, entry: ChatEntry): void => {
+    const list = mediaBySessionRef.current[sessionId] ?? []
+    const idx = list.findIndex((e) => e.key === entry.key)
+    mediaBySessionRef.current[sessionId] = idx >= 0
+      ? list.map((e) => (e.key === entry.key ? entry : e))
+      : [...list, entry]
+    persistMedia()
+    if (activeIdRef.current === sessionId) {
+      setChat((prev) => prev.some((e) => e.key === entry.key)
+        ? prev.map((e) => (e.key === entry.key ? entry : e))
+        : [...prev, entry])
+      autoScrollRef.current = true
+      setShowJumpButton(false)
+    }
+  }
+
+  const stopVideoPoll = (taskId: string): void => {
+    const timer = mediaPollRef.current[taskId]
+    if (timer) clearInterval(timer)
+    delete mediaPollRef.current[taskId]
+  }
+
+  const runMediaCommand = async (
+    sessionId: string,
+    command: MediaCommand,
+    source: string,
+    files: SessionAttachment[]
+  ): Promise<void> => {
+    const userKey = makeLocalKey()
+    appendLocalMessage(source, files, userKey, false)
+    upsertMediaEntry(sessionId, {
+      key: userKey,
+      role: 'user',
+      content: source,
+      ts: Date.now(),
+      attachments: files.length > 0 ? files : undefined
+    })
+
+    const resultKey = makeLocalKey()
+    const pending: ChatEntry = {
+      key: resultKey,
+      role: 'assistant',
+      content: command.kind === 'image' ? 'Рисуем…' : 'Ставим задачу на видео…',
+      ts: Date.now(),
+      mediaPending: true
+    }
+    upsertMediaEntry(sessionId, pending)
+
+    /** Кладым файл на диск и возвращаем вложение со ссылкой на него. */
+    const saveAttachments = async (uris: string[], names: string[]): Promise<SessionAttachment[]> => {
+      const out: SessionAttachment[] = []
+      for (let i = 0; i < uris.length; i += 1) {
+        const uri = uris[i] ?? ''
+        const name = names[i] ?? 'media'
+        try {
+          const saved = await api.mediaSave({
+            dataUrl: uri,
+            name,
+            projectPath: activeProject?.path
+          })
+          out.push(saved.ok && saved.path ? { uri, name, path: saved.path } : { uri, name })
+        } catch {
+          out.push({ uri, name })
+        }
+      }
+      return out
+    }
+
+    const fail = (text: string): void => {
+      upsertMediaEntry(sessionId, { ...pending, mediaPending: false, content: text })
+      if (activeIdRef.current === sessionId) appendSystemNotice(setChat, 'media', text)
+    }
+
+    if (command.kind === 'image') {
+      try {
+        const result = await api.mediaImageGenerate({
+          model: command.model,
+          prompt: command.prompt,
+          size: command.size,
+          n: command.count
+        })
+        if (!result.ok || !result.images?.length) {
+          fail(`Не удалось создать картинку: ${result.error ?? 'провайдер не вернул результат'}`)
+        } else {
+          const attachments = await saveAttachments(
+            result.images,
+            result.images.map((_, i) => `картинка ${i + 1}`)
+          )
+          upsertMediaEntry(sessionId, {
+            ...pending,
+            mediaPending: false,
+            content: `Готово — ${result.images.length} ${result.images.length === 1 ? 'картинка' : 'картинки'}. Стоимость списана с баланса Milutti.`,
+            attachments
+          })
+        }
+      } catch (err) {
+        fail(`Ошибка генерации: ${err instanceof Error ? err.message : String(err)}`)
+      } finally {
+        balanceRefreshRef.current()
+      }
+      return
+    }
+
+    try {
+      const supportsFrames = !!VIDEO_MODELS.find((m) => m.id === command.model)?.supportsFrames
+      const imageUris = files
+        .filter((f) => isImageMime(attachmentMime(f.uri)))
+        .slice(0, supportsFrames ? 2 : 1)
+        .map((f) => f.uri)
+      // Модели без поддержки frame_images получают только одну картинку
+      // через поле image — вторую просто игнорируем.
+      const frames = supportsFrames && imageUris.length === 2
+        ? imageUris.map((uri, i) => ({
+            dataUrl: uri,
+            type: i === 0 ? ('first_frame' as const) : ('last_frame' as const)
+          }))
+        : undefined
+      const created = await api.mediaVideoCreate({
+        model: command.model,
+        prompt: command.prompt,
+        image: frames ? undefined : imageUris[0],
+        frames,
+        size: frames ? undefined : command.size,
+        duration: command.duration,
+        aspectRatio: frames ? 'adaptive' : command.aspectRatio,
+        generateAudio: command.generateAudio
+      })
+      if (!created.ok || !created.id) {
+        fail(`Не удалось создать видео: ${created.error ?? 'задача не поставлена'}`)
+        balanceRefreshRef.current()
+        return
+      }
+      const taskId = created.id
+      upsertMediaEntry(sessionId, { ...pending, content: 'Видео в работе… это может занять несколько минут.' })
+
+      const poll = async (): Promise<void> => {
+        try {
+          const next = await api.mediaVideoStatus(taskId)
+          if (next.status === 'completed' && next.url) {
+            stopVideoPoll(taskId)
+            const attachments = await saveAttachments([next.url], ['milutti-video.mp4'])
+            upsertMediaEntry(sessionId, {
+              ...pending,
+              mediaPending: false,
+              content: 'Видео готово. Стоимость списана с баланса Milutti.',
+              attachments
+            })
+            balanceRefreshRef.current()
+          } else if (next.status === 'failed') {
+            stopVideoPoll(taskId)
+            fail(`Генерация видео не удалась: ${next.error ?? 'провайдер не вернул результат'}`)
+            balanceRefreshRef.current()
+          }
+        } catch (err) {
+          stopVideoPoll(taskId)
+          fail(`Ошибка проверки видео: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+      mediaPollRef.current[taskId] = setInterval(() => void poll(), 5000)
+      void poll()
+    } catch (err) {
+      fail(`Ошибка генерации: ${err instanceof Error ? err.message : String(err)}`)
+      balanceRefreshRef.current()
+    }
+  }
+
+  /** Баннер по команде из чата: фон (AI или прошлый) + текст, верстанный кодом. */
+  const executeBannerCommand = async (
+    sessionId: string,
+    command: BannerCommand,
+    source: string,
+    files: SessionAttachment[]
+  ): Promise<void> => {
+    const userKey = makeLocalKey()
+    appendLocalMessage(source, [], userKey, false)
+    upsertMediaEntry(sessionId, { key: userKey, role: 'user', content: source, ts: Date.now() })
+
+    const resultKey = makeLocalKey()
+    const pending: ChatEntry = {
+      key: resultKey,
+      role: 'assistant',
+      content: command.reuse ? 'Собираю баннер…' : 'Рисую фон и собираю баннер…',
+      ts: Date.now(),
+      mediaPending: true
+    }
+    upsertMediaEntry(sessionId, pending)
+
+    const fail = (text: string): void => {
+      upsertMediaEntry(sessionId, { ...pending, mediaPending: false, content: text })
+      if (activeIdRef.current === sessionId) appendSystemNotice(setChat, 'media', text)
+    }
+
+    try {
+      const attached = files.find((f) => isImageMime(attachmentMime(f.uri)))?.uri ?? ''
+      let baseBackground = command.reuse && !attached
+        ? (lastBannerRef.current?.background ?? '')
+        : ''
+      if (!baseBackground) {
+        const generated = await api.mediaImageGenerate({
+          model: command.model,
+          prompt: attached
+            ? bannerPhotoPrompt(command)
+            : bannerBackgroundPrompt(
+                command.backgroundPrompt,
+                command.size,
+                command.text ?? lastBannerRef.current?.text
+              ),
+          size: bannerImageSize(command.size),
+          n: 1
+        })
+        if (!generated.ok || !generated.images?.length) {
+          fail(`Не удалось нарисовать фон: ${generated.error ?? 'провайдер не вернул результат'}`)
+          return
+        }
+        baseBackground = generated.images[0] ?? ''
+      }
+
+      const previous = lastBannerRef.current
+      const text = command.text ?? previous?.text ?? BANNER_DEFAULT_TEXT.text
+      const legal = command.legal ?? previous?.legal ?? BANNER_DEFAULT_TEXT.legal
+      const layout = command.layout ?? previous?.layout
+      /** Размер задаёт пользователь — собирается ровно один баннер нужного размера. */
+      const sizes: BannerSize[] = [command.size]
+
+      const attachments: SessionAttachment[] = []
+      let savedBackground = baseBackground
+      let inpaintBackground = baseBackground
+
+      // Фото товара: модель подстраивает ткань под украшение по маске, а исходные
+      // пиксели изделия вклеиваются поверх — огранка и детали не искажаются.
+      // Один проход на запрошенном размере (кратном 16 для модели редактирования).
+      if (attached) {
+        if (typeof api.bannerInpaint !== 'function') {
+          fail('Перезапусти приложение: inpainting ещё не подключён.')
+          return
+        }
+        upsertMediaEntry(sessionId, { ...pending, content: 'Подстраиваю ткань под товар…' })
+        const dims = parseBannerSize(command.size) ?? { width: 1920, height: 630 }
+        const inpainted = await api.bannerInpaint({
+          background: baseBackground,
+          product: attached,
+          size: command.size,
+          prompt: bannerInpaintPrompt(command),
+          centerX: Math.round(dims.width / 2),
+          centerY: Math.round(dims.height / 2)
+        })
+        if (!inpainted.ok || !inpainted.dataUrl) {
+          fail(`Не удалось подстроить фон: ${inpainted.error ?? 'ошибка inpainting'}`)
+          return
+        }
+        inpaintBackground = inpainted.dataUrl
+        savedBackground = inpainted.dataUrl
+      }
+
+      for (let i = 0; i < sizes.length; i += 1) {
+        const size = sizes[i] as BannerSize
+        const config = {
+          background: inpaintBackground,
+          size,
+          text,
+          legal,
+          layout
+        }
+        const result = await api.bannerCompose(config)
+        if (!result.ok || !result.dataUrl) {
+          fail(`Не удалось собрать баннер ${size}: ${result.error ?? 'ошибка конвейера'}`)
+          return
+        }
+        const saved = await api.mediaSave({
+          dataUrl: result.dataUrl,
+          name: `баннер-${size}.png`,
+          projectPath: activeProject?.path
+        }).catch(() => null)
+        attachments.push({
+          uri: result.dataUrl,
+          name: `баннер-${size}.png`,
+          ...(saved?.ok && saved.path ? { path: saved.path } : {})
+        })
+      }
+      lastBannerRef.current = { background: savedBackground, text, legal, layout }
+      upsertMediaEntry(sessionId, {
+        ...pending,
+        mediaPending: false,
+        content: sizes.length === 2
+          ? 'Готово — большой баннер 1920×630 и квадратный 1000×1000. Тексты верстаны кодом, пересборка бесплатна.'
+          : `Готово — баннер ${command.size}. Тексты верстаны кодом, пересборка бесплатна.`,
+        attachments
+      })
+    } catch (err) {
+      fail(`Ошибка баннера: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      balanceRefreshRef.current()
+    }
+  }
+
+  useEffect(() => () => {
+    for (const taskId of Object.keys(mediaPollRef.current)) stopVideoPoll(taskId)
+  }, [])
+
   const sendMessage = async (
     sessionId: string,
     content: string,
@@ -1185,6 +1728,129 @@ function App(): React.ReactElement {
     const content = draft
     const files = attachments
     if (!content.trim() && files.length === 0) return
+
+    // «Свой ответ»: следующее сообщение в чате — это ответ на вопрос модели.
+    const pendingQuestion = customAnswerRef.current
+    if (pendingQuestion && activeId === pendingQuestion.request.sessionId) {
+      const answer = content.trim()
+      if (!answer) return
+      clearDraft()
+      const key = makeLocalKey()
+      appendLocalMessage(answer, [], key, false)
+      const answers = pendingQuestion.answers.map((item: string[]) => [...item])
+      answers[pendingQuestion.step] = [answer]
+      customAnswerRef.current = null
+      if (pendingQuestion.step + 1 < pendingQuestion.request.questions.length) {
+        setQuestionFlow({
+          ...pendingQuestion,
+          step: pendingQuestion.step + 1,
+          answers
+        })
+      } else {
+        void api.questionReply(pendingQuestion.request.id, answers).catch(() => {})
+      }
+      return
+    }
+
+    // Показать уже готовый файл из папки «Медиа» — без генерации и без списания.
+    const showFile = /^\/(файл|показать|file)\s+(\S+)$/i.exec(content.trim())
+    if (showFile) {
+      const name = showFile[2] ?? ''
+      clearDraft()
+      try {
+        const uri = await api.mediaLoad({ path: name, projectPath: activeProject?.path })
+        upsertMediaEntry(activeId, {
+          key: makeLocalKey(),
+          role: 'assistant',
+          content: `Готовый файл «${name}» из папки «Медиа».`,
+          ts: Date.now(),
+          attachments: [{ uri, name }]
+        })
+      } catch (err) {
+        appendSystemNotice(
+          setChat,
+          'err',
+          `Не удалось открыть файл: ${err instanceof Error ? err.message : String(err)}`
+        )
+      }
+      return
+    }
+
+    // VIP: команды остаются для тех, кто любит клавиатуру; кнопки — в шапке чата.
+    const modelCommand = parseModelCommand(content, settings.provider)
+    if (modelCommand) {
+      clearDraft()
+      if (modelCommand.kind === 'help') {
+        appendSystemNotice(
+          setChat,
+          'media',
+          modelCommandHelp(sessionModels[activeId] ?? settings.model)
+        )
+        return
+      }
+      const model = modelCommand.kind === 'provider'
+        ? defaultModelForProvider(modelCommand.provider)
+        : modelCommand.model
+      await switchModel(modelCommand.provider, model)
+      return
+    }
+
+    // Баннер собирается прямо в чате: /баннер 1920x630 … / /баннер 1000x1000
+    const bannerCommand = parseBannerCommand(content)
+    if (bannerCommand) {
+      const hasPhoto = files.some((f) => isImageMime(attachmentMime(f.uri)))
+      const cost = hasPhoto ? bannerWithPhotoCost() : bannerCommand.cost
+      if (cost > 0) {
+        const account = await api.accountStatus().catch(() => ({ state: 'signed-out' as const }))
+        if ((!settings.vipMode || !isSuperAdmin) && account.state !== 'signed-in') {
+          appendSystemNotice(
+            setChat,
+            'media',
+            'Для генерации фона войди в аккаунт Milutti — кнопка «Войти» внизу сайдбара.'
+          )
+          return
+        }
+        setBannerConfirm({
+          sessionId: activeId,
+          command: { ...bannerCommand, cost },
+          source: content.trim(),
+          hasPhoto,
+          files
+        })
+        clearDraft()
+        return
+      }
+      if (!lastBannerRef.current) {
+        appendSystemNotice(setChat, 'media', BANNER_COMMAND_HELP)
+        clearDraft()
+        return
+      }
+      clearDraft()
+      void executeBannerCommand(activeId, bannerCommand, content.trim(), files)
+      return
+    }
+
+    // Команды генерации медиа не уходят в движок — результат появляется в чате.
+    const command = parseMediaCommand(content)
+    if (command) {
+      if (!command.prompt) {
+        appendSystemNotice(setChat, 'media', MEDIA_COMMAND_HELP)
+        clearDraft()
+        return
+      }
+      const account = await api.accountStatus().catch(() => ({ state: 'signed-out' as const }))
+      if ((!settings.vipMode || !isSuperAdmin) && account.state !== 'signed-in') {
+        appendSystemNotice(
+          setChat,
+          'media',
+          'Для генерации войди в аккаунт Milutti — кнопка «Войти» внизу сайдбара.'
+        )
+        return
+      }
+      setMediaConfirm({ sessionId: activeId, command, source: content.trim(), files })
+      return
+    }
+
     const key = makeLocalKey()
     if (busyBySessionRef.current[activeId]) {
       // #6: сообщение остаётся видимым в ленте с пометкой «в очереди».
@@ -1207,6 +1873,8 @@ function App(): React.ReactElement {
     content: string,
     fileCount: number
   ): Promise<void> => {
+    // В VIP модель выбирает владелец вручную — авто не перезаписывает её.
+    if (settings.vipMode && isSuperAdmin) return
     const { score } = assessComplexity(content, fileCount)
     const target = chooseAutoModel(settings, billing, score)
     if (!target) return
@@ -1418,6 +2086,9 @@ function App(): React.ReactElement {
     : engine
       ? stateLabels[engine.state] ?? `Состояние: ${engine.state}`
       : 'Движок не запущен'
+  // В шапке чата нужны кнопки перехода в «Медиа» и браузер; без приведения
+  // TypeScript сужает view здесь до 'chat' | 'browser'.
+  const headerView: string = view
 
   return (
     <div style={{ display: 'flex', height: '100vh', background: c.bg, color: c.text, fontFamily: 'system-ui, sans-serif', overflow: 'hidden' }}>
@@ -1740,63 +2411,14 @@ function App(): React.ReactElement {
         </div>
 
         <div style={{ borderTop: `1px solid ${c.border}`, padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div
-              style={{
-                width: 32,
-                height: 32,
-                borderRadius: '50%',
-                background: c.accent,
-                color: '#fff',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontSize: 13,
-                fontWeight: 700,
-                flexShrink: 0
-              }}
-            >
-              С
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 600 }}>Локальный движок</span>
-              <span style={{ fontSize: 11, color: c.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                <span
-                  onClick={() => balanceRefreshRef.current()}
-                  title={
-                    balance && !balance.ok
-                      ? 'Баланс недоступен. Нажмите, чтобы обновить'
-                      : 'Нажмите, чтобы обновить информацию о балансе'
-                  }
-                  style={{ cursor: 'pointer' }}
-                >
-                  {balance?.ok
-                    ? `Баланс: ${formatBalance(balance.balance)}${balance.budget ? ` · бюджет ${formatBalance(balance.budget.limit)}` : ''}`
-                    : balance
-                      ? 'Баланс: недоступно'
-                      : status || engineStatusText}
-                </span>
-              </span>
-            </div>
-            <button
-              onClick={() => setView(view === 'browser' ? 'chat' : 'browser')}
-              title="Встроенный браузер"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 30,
-                height: 30,
-                borderRadius: 8,
-                border: `1px solid ${view === 'browser' ? c.accent : c.border}`,
-                background: 'transparent',
-                color: view === 'browser' ? c.accent : c.textSecondary,
-                cursor: 'pointer',
-                flexShrink: 0
-              }}
-            >
-              <IconGlobe />
-            </button>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+            <AccountPanel
+              api={api}
+              palette={c}
+              balance={balance}
+              onBalanceRefresh={() => balanceRefreshRef.current()}
+              fallbackText={status || engineStatusText}
+            />
             <button
               onClick={() => setView(view === 'settings' ? 'chat' : 'settings')}
               title="Настройки"
@@ -1868,10 +2490,25 @@ function App(): React.ReactElement {
             }}
             onDraftChange={setSettingsDraft}
             onPickProvider={pickProvider}
+            onModelsFetch={async (provider, key) => {
+              const res = await api.modelsFetch(provider, key)
+              if (!res.ok) throw new Error(res.error ?? 'Не удалось загрузить модели')
+              return res.models
+            }}
             onSave={() => {
               void saveSettings()
             }}
             onNoticeClear={resetSettingsNotice}
+            onBack={() => setView('chat')}
+          />
+        ) : view === 'media' ? (
+          <MediaView
+            api={api}
+            palette={c}
+            projectPath={activeProject?.path}
+            onLogin={() => {
+              void api.accountLoginStart().catch(() => {})
+            }}
             onBack={() => setView('chat')}
           />
         ) : (
@@ -1891,6 +2528,13 @@ function App(): React.ReactElement {
             {activeSession?.title ?? 'Новый чат'}
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            {settings.vipMode && isSuperAdmin && (
+              <span title="Прямая работа с провайдерами, без списаний Milutti" style={{
+                fontSize: 12, fontWeight: 600, padding: '5px 12px', borderRadius: 8,
+                border: `1px solid ${c.accent}`, color: c.accent
+              }}>VIP</span>
+            )}
+            {(!settings.vipMode || !isSuperAdmin) && (
             <div
               style={{
                 display: 'flex',
@@ -1939,6 +2583,64 @@ function App(): React.ReactElement {
                 {BILLING_INFO.free.label}
               </button>
             </div>
+            )}
+            {settings.vipMode && isSuperAdmin && (
+              <ChatModelControls
+                c={c}
+                provider={settings.provider}
+                model={sessionModels[activeId ?? ''] ?? settings.model}
+                apiKeys={settings.apiKeys}
+                onProviderChange={(next) => {
+                  void switchModel(next, defaultModelForProvider(next))
+                }}
+                onModelChange={(next) => {
+                  void switchModel(modelProvider(next) ?? settings.provider, next)
+                }}
+                onFetchModels={async (provider, key) => {
+                  const res = await api.modelsFetch(provider, key)
+                  if (!res.ok) throw new Error(res.error ?? 'Не удалось загрузить модели')
+                  return res.models
+                }}
+              />
+            )}
+            <button
+              onClick={() => setView(headerView === 'media' ? 'chat' : 'media')}
+              title="Генерация картинок и видео"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 30,
+                height: 30,
+                borderRadius: 8,
+                border: `1px solid ${headerView === 'media' ? c.accent : c.border}`,
+                background: 'transparent',
+                color: headerView === 'media' ? c.accent : c.textSecondary,
+                cursor: 'pointer',
+                flexShrink: 0
+              }}
+            >
+              <IconImage />
+            </button>
+            <button
+              onClick={() => setView(headerView === 'browser' ? 'chat' : 'browser')}
+              title="Встроенный браузер"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 30,
+                height: 30,
+                borderRadius: 8,
+                border: `1px solid ${headerView === 'browser' ? c.accent : c.border}`,
+                background: 'transparent',
+                color: headerView === 'browser' ? c.accent : c.textSecondary,
+                cursor: 'pointer',
+                flexShrink: 0
+              }}
+            >
+              <IconGlobe />
+            </button>
             <button
               onClick={exportChat}
               disabled={!activeId || chat.length === 0}
@@ -2078,9 +2780,6 @@ function App(): React.ReactElement {
               }
               return (
                 <div key={entry.key} style={{ fontSize: 14, lineHeight: 1.6 }}>
-                  {entry.attachments && entry.attachments.length > 0 && (
-                    <AttachmentStrip attachments={entry.attachments} c={c} />
-                  )}
                   {(() => {
                     const tc = parseRawToolJson(entry.content)
                     if (tc) return <ToolCallChip tool={tc.tool} raw={entry.content} c={c} />
@@ -2093,6 +2792,9 @@ function App(): React.ReactElement {
                       />
                     )
                   })()}
+                  {entry.attachments && entry.attachments.length > 0 && (
+                    <AttachmentStrip attachments={entry.attachments} c={c} />
+                  )}
                   {timeLine}
                 </div>
               )
@@ -2179,7 +2881,9 @@ function App(): React.ReactElement {
                   e.preventDefault()
                 }
               }}
-              placeholder={activeId ? 'Сообщение для ассистента…' : 'Сначала выберите или создайте сессию'}
+              placeholder={activeId
+                ? 'Сообщение… /картинка — нарисовать, /видео — снять'
+                : 'Сначала выберите или создайте сессию'}
               disabled={!activeId}
               style={{
                 border: 'none',
@@ -2569,6 +3273,40 @@ function App(): React.ReactElement {
             </div>
           )}
         </section>
+      )}
+      <QuestionDialog
+        palette={c}
+        flow={questionFlow}
+        onNext={questionNext}
+        onCustom={questionCustom}
+        onReject={questionRejectCurrent}
+      />
+      {mediaConfirm && (
+        <MediaConfirmDialog
+          palette={c}
+          command={mediaConfirm.command}
+          onCancel={() => setMediaConfirm(null)}
+          onConfirm={() => {
+            const job = mediaConfirm
+            setMediaConfirm(null)
+            clearDraft()
+            void runMediaCommand(job.sessionId, job.command, job.source, job.files)
+          }}
+        />
+      )}
+      {bannerConfirm && (
+        <BannerConfirmDialog
+          palette={c}
+          command={bannerConfirm.command}
+          hasPhoto={bannerConfirm.hasPhoto}
+          onCancel={() => setBannerConfirm(null)}
+          onConfirm={() => {
+            const job = bannerConfirm
+            setBannerConfirm(null)
+            clearDraft()
+            void executeBannerCommand(job.sessionId, job.command, job.source, job.files)
+          }}
+        />
       )}
     </div>
   )

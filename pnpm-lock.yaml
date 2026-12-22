@@ -58,6 +58,8 @@ importers:
         specifier: ^5.4.11
         version: 5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)
 
+  apps/server: {}
+
   packages/engine:
     dependencies:
       '@opencode-ai/sdk':

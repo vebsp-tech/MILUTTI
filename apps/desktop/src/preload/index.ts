@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, IPC_API_KEY, type IpcApi, type SessionEvent, type AppSettings, type UpdateStatus, type BrowserBounds, type BrowserEvent } from '@milutti/shared'
+import { IPC, IPC_API_KEY, type IpcApi, type SessionEvent, type AppSettings, type UpdateStatus, type BrowserBounds, type BrowserEvent, type AccountStatus, type AccountEvent, type PlanSnapshot, type QuestionEvent, type ProviderId } from '@milutti/shared'
 
 const api: IpcApi = {
   ping: (req) => ipcRenderer.invoke(IPC.Ping, req),
@@ -23,7 +23,10 @@ const api: IpcApi = {
     ipcRenderer.invoke(IPC.SessionModel, sessionId, model),
   sessionFallbackSet: (chain) => ipcRenderer.invoke(IPC.SessionFallbackSet, chain),
   modelList: () => ipcRenderer.invoke(IPC.ModelList),
+  modelsFetch: (provider: ProviderId, apiKey: string) =>
+    ipcRenderer.invoke(IPC.ModelsFetch, provider, apiKey),
   balanceGet: () => ipcRenderer.invoke(IPC.BalanceGet),
+  billingHistory: () => ipcRenderer.invoke(IPC.BillingHistory),
   onSessionEvent: (listener: (event: SessionEvent) => void) => {
     const handler = (_e: unknown, event: SessionEvent): void => listener(event)
     ipcRenderer.on(IPC.SessionEvents, handler)
@@ -64,7 +67,34 @@ const api: IpcApi = {
     return () => ipcRenderer.removeListener(IPC.BrowserEvents, handler)
   },
   adminStatus: () => ipcRenderer.invoke(IPC.AdminStatus),
-  soundPlay: () => ipcRenderer.invoke(IPC.SoundPlay)
+  soundPlay: () => ipcRenderer.invoke(IPC.SoundPlay),
+  accountStatus: () => ipcRenderer.invoke(IPC.AccountStatus),
+  accountLoginStart: () => ipcRenderer.invoke(IPC.AccountLoginStart),
+  accountLoginCancel: () => ipcRenderer.invoke(IPC.AccountLoginCancel),
+  accountLogout: () => ipcRenderer.invoke(IPC.AccountLogout),
+  accountOpenUrl: (url: string) => ipcRenderer.invoke(IPC.AccountOpenUrl, url),
+  onAccountEvent: (listener: (event: AccountEvent) => void) => {
+    const handler = (_e: unknown, event: AccountEvent): void => listener(event)
+    ipcRenderer.on(IPC.AccountEvents, handler)
+    return () => ipcRenderer.removeListener(IPC.AccountEvents, handler)
+  },
+  planGet: () => ipcRenderer.invoke(IPC.PlanGet),
+  questionReply: (id: string, answers: string[][]) =>
+    ipcRenderer.invoke(IPC.QuestionReply, id, answers),
+  questionReject: (id: string) => ipcRenderer.invoke(IPC.QuestionReject, id),
+  onQuestionEvent: (listener: (event: QuestionEvent) => void) => {
+    const handler = (_e: unknown, event: QuestionEvent): void => listener(event)
+    ipcRenderer.on(IPC.QuestionEvents, handler)
+    return () => ipcRenderer.removeListener(IPC.QuestionEvents, handler)
+  },
+  mediaImageGenerate: (req) => ipcRenderer.invoke(IPC.MediaImageGenerate, req),
+  mediaVideoCreate: (req) => ipcRenderer.invoke(IPC.MediaVideoCreate, req),
+  mediaVideoStatus: (id) => ipcRenderer.invoke(IPC.MediaVideoStatus, id),
+  mediaSave: (req) => ipcRenderer.invoke(IPC.MediaSave, req),
+  mediaLoad: (req) => ipcRenderer.invoke(IPC.MediaLoad, req),
+  bannerCompose: (req) => ipcRenderer.invoke(IPC.BannerCompose, req),
+  bannerPlaceProduct: (req) => ipcRenderer.invoke(IPC.BannerPlaceProduct, req),
+  bannerInpaint: (req) => ipcRenderer.invoke(IPC.BannerInpaint, req)
 }
 
 contextBridge.exposeInMainWorld(IPC_API_KEY, api)
