@@ -1,8 +1,11 @@
 import {
   BANNER_INPAINT_MODEL,
+  BANNER_INTEGRATE_MODEL,
+  BANNER_INTEGRATE_QUALITIES,
   BILLING_MARKUP,
   IMAGE_MODELS,
   parseBannerSize,
+  type BannerIntegrateQuality,
   type BannerSize
 } from '@milutti/shared'
 
@@ -28,6 +31,13 @@ export interface BannerCommand {
   legal?: string[]
   /** Позиции юртекста: «legalY:566,legalSize:24». */
   layout?: Record<string, unknown>
+  /**
+   * Фото товара: model — маска + вклейка пикселей, local — наложение кодом,
+   * integrate — модель сама рисует товар в сцене по вырезанному reference.
+   */
+  productMode: 'model' | 'local' | 'integrate'
+  /** Качество режима integrate: hd (2560×854) или 4k (3072×1024). */
+  integrateQuality?: BannerIntegrateQuality
   /** Стоимость генерации фона; 0, если фон переиспользуется. */
   cost: number
   model: string
@@ -123,6 +133,36 @@ export function bannerInpaintPrompt(command: BannerCommand): string {
   )
 }
 
+/** Стоимость вписывания товара: один проход, фон отдельно не генерируется. */
+export function bannerIntegrateCost(quality: BannerIntegrateQuality = 'hd'): number {
+  const providerCost = BANNER_INTEGRATE_QUALITIES[quality].providerCost
+  return Math.ceil(providerCost * BILLING_MARKUP)
+}
+
+/**
+ * Зафиксированный рецепт «вписать товар в фон»: модель сама рисует украшение
+ * как часть сцены. Вклейки исходных пикселей нет — иначе товар выглядит наклейкой.
+ */
+export function bannerIntegratePrompt(command: BannerCommand): string {
+  const extra = command.backgroundPrompt ? ` Дополнительно по фону: ${command.backgroundPrompt}.` : ''
+  return (
+    `Рекламный баннер для ювелирного бренда, формат ${command.size}, новогодняя тема. ` +
+    'В качестве reference приложено конкретное ювелирное кольцо с сердцевидным ' +
+    'розово-персиковым камнем и двумя багетными боковыми камнями в серебристом металле. ' +
+    'Размести это точное кольцо СТРОГО ПО ЦЕНТРУ кадра. ' +
+    'Нарисуй само кольцо заново как часть сцены: правильный рекламный свет, ' +
+    'естественную контактную тень под ним, мягкую падающую тень и деликатное ' +
+    'отражение в ткани. Сохрани форму сердца, огранку и пропорции кольца ' +
+    'узнаваемыми, но без эффекта вырезанной наклейки. ' +
+    'Фон: мягкая атласная ткань в фирменных цветах #6a4238, #a18e77 и #dcd1bf, ' +
+    'богатые текстуры и плавные градиенты, новогодняя ёлка и золотые ёлочные шары, ' +
+    'атмосфера роскоши и утончённости.' + extra +
+    ' Максимальная детализация и резкость, фотореализм. ' +
+    'На изображении нет ни одного текста, букв, логотипа и водяного знака — ' +
+    'все надписи будут добавлены отдельно.'
+  )
+}
+
 const ALIASES = ['баннер', 'banner', 'баннеры']
 
 const OPTIONS: Record<string, string[]> = {
@@ -130,6 +170,8 @@ const OPTIONS: Record<string, string[]> = {
   text: ['текст', 'text'],
   legal: ['юр', 'юртекст', 'legal'],
   layout: ['позиция', 'позиции', 'layout'],
+  mode: ['режим', 'mode', 'способ'],
+  quality: ['качество', 'quality', 'разреш', 'res'],
   // Старые поля теперь просто строки одного поля «текст» — обратная совместимость.
   legacy: [
     'заголовок', 'headline', 'текст1',
@@ -215,6 +257,13 @@ function normalizedKey(token: string): { key: string; value: string } | null {
   return null
 }
 
+function parseProductMode(raw: string | undefined): BannerCommand['productMode'] {
+  const mode = raw ?? ''
+  if (/локальн|local|прост|быстр|без.?модел/i.test(mode)) return 'local'
+  if (/вписать|integr|сцен|встро/i.test(mode)) return 'integrate'
+  return 'model'
+}
+
 export function parseBannerCommand(raw: string): BannerCommand | null {
   const text = raw.trim()
   const first = /^\/([^\s]+)/.exec(text)
@@ -268,6 +317,8 @@ export function parseBannerCommand(raw: string): BannerCommand | null {
     text: combinedText ? splitLines(combinedText) : undefined,
     legal: values.legal ? splitLines(values.legal) : undefined,
     layout: parseLayout(values.layout ?? values.layout2),
+    productMode: parseProductMode(values.mode),
+    integrateQuality: /4k|uhd|3072/i.test(values.quality ?? '') ? '4k' : 'hd',
     cost: reuse || !price ? 0 : Math.ceil(price * BILLING_MARKUP),
     model
   }
@@ -278,5 +329,8 @@ export const BANNER_COMMAND_HELP =
   'Размер любой, например 1920x630, 1080x1080, 1200x628. ' +
   'Надписи из поля «текст» рисует модель и размещает в разных местах баннера. ' +
   'Юртекст верстается кодом и остаётся точным; задать другой можно полем «юр=…». ' +
-  'Можно прикрепить фото товара — фон рисуется без предметов, а товар накладывается поверх без искажений (платная генерация). ' +
+  'Можно прикрепить фото товара — фон рисуется без предметов, а товар накладывается поверх без искажений. ' +
+  'Добавь режим=локально, чтобы наложить товар локально без второго платного прохода. ' +
+  'Добавь режим=вписать, чтобы модель сама нарисовала товар в сцене; качество=hd или качество=4k ' +
+  'выбирает размер генерации (по умолчанию hd). ' +
   'Строки надписей разделяй |, значения с пробелами бери в кавычки.'

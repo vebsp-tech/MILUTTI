@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react'
 import type { QuestionRequest } from '@milutti/shared'
 import type { Palette } from '../lib/theme'
 
-/** Состояние opроса: показываем по одному вопросу, ответы копим в answers. */
+/** Состояние опроса: показываем по одному вопросу, ответы копим в answers. */
 export interface QuestionFlow {
   request: QuestionRequest
   step: number
@@ -12,27 +12,30 @@ export interface QuestionFlow {
 interface Props {
   palette: Palette
   flow: QuestionFlow | null
-  onNext: (values: string[]) => void
-  onCustom: () => void
+  /** Выбранные варианты (одиночный выбор уходит сразу, мультивыбор — по «Далее»). */
+  onAnswer: (values: string[]) => void
+  /** Свой ответ печатается прямо в карточке и уходит сразу, без перехода в чат. */
+  onCustom: (text: string) => void
   onReject: () => void
 }
 
 /**
- * Опрос от модели (инструмент question). Показывает вопросы по одному.
- * Последний вариант — «Свой ответ»: диалог закрывается, и пользователь
- * дописывает ответ обычным сообщением в чат.
+ * Опрос от модели (инструмент question) — карточкой в ленте чата, а не модальным окном.
+ * Так вопрос остаётся в контексте переписки и не рвёт диалог.
  */
-export function QuestionDialog({
+export function QuestionCard({
   palette: c,
   flow,
-  onNext,
+  onAnswer,
   onCustom,
   onReject
 }: Props): ReactElement | null {
   const [picked, setPicked] = useState<string[]>([])
+  const [custom, setCustom] = useState('')
 
   useEffect(() => {
     setPicked(flow ? (flow.answers[flow.step] ?? []) : [])
+    setCustom('')
   }, [flow?.request.id, flow?.step])
 
   if (!flow) return null
@@ -44,7 +47,7 @@ export function QuestionDialog({
 
   const choose = (label: string): void => {
     if (!multiple) {
-      onNext([label])
+      onAnswer([label])
       return
     }
     setPicked((prev) =>
@@ -52,142 +55,174 @@ export function QuestionDialog({
     )
   }
 
-  const next = (): void => {
-    if (multiple && picked.length === 0) return
-    onNext(multiple ? picked : [])
+  const sendCustom = (): void => {
+    const text = custom.trim()
+    if (text) onCustom(text)
+  }
+
+  const inputStyle = {
+    flex: 1,
+    minWidth: 0,
+    padding: '8px 10px',
+    borderRadius: 8,
+    border: `1px solid ${c.border}`,
+    background: c.inputBg,
+    color: c.text,
+    fontSize: 13,
+    fontFamily: 'inherit',
+    outline: 'none'
   }
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 100,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'rgba(0, 0, 0, 0.5)'
-      }}
-    >
+    <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
       <div
         style={{
-          width: 'min(560px, calc(100vw - 40px))',
-          maxHeight: 'calc(100vh - 80px)',
-          overflowY: 'auto',
-          background: c.bg,
-          color: c.text,
-          border: `1px solid ${c.border}`,
-          borderRadius: 12,
-          padding: 24,
-          boxShadow: '0 18px 50px rgba(0,0,0,0.35)'
+          width: '100%',
+          maxWidth: 680,
+          background: c.userBubble,
+          border: `1px solid ${c.accent}`,
+          borderRadius: 14,
+          padding: 16,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12
         }}
       >
-        <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 4 }}>
-          Модель просит уточнить
-        </div>
-        <div style={{ fontSize: 12, color: c.textSecondary, marginBottom: 18 }}>
-          {total > 1
-            ? `Вопрос ${flow.step + 1} из ${total} — остальные покажутся следующими`
-            : 'Выбери вариант или напиши свой ответ в чате'}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span
+            style={{
+              fontSize: 10,
+              color: c.accent,
+              border: `1px solid ${c.accent}`,
+              borderRadius: 5,
+              padding: '2px 6px'
+            }}
+          >
+            Модель просит уточнить
+          </span>
+          <span style={{ fontSize: 11, color: c.textSecondary }}>
+            {total > 1
+              ? `Вопрос ${flow.step + 1} из ${total}`
+              : 'Выбери вариант или напиши свой ответ'}
+          </span>
         </div>
 
-        <div style={{ marginBottom: 18 }}>
-          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-            {question.header && (
-              <span
-                style={{
-                  display: 'inline-block',
-                  fontSize: 10,
-                  color: c.accent,
-                  border: `1px solid ${c.accent}`,
-                  borderRadius: 5,
-                  padding: '2px 6px',
-                  marginRight: 8
-                }}
-              >
-                {question.header}
-              </span>
-            )}
-            {question.question}
+        {flow.step > 0 && (
+          <div style={{ fontSize: 11, color: c.textSecondary }}>
+            Ранее: {flow.answers.slice(0, flow.step)
+              .map((answer, index) => `${index + 1}: ${answer.join(', ')}`)
+              .join(' · ')}
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {question.options.map((option) => {
-              const active = picked.includes(option.label)
-              return (
-                <button
-                  key={option.label}
-                  onClick={() => choose(option.label)}
-                  style={{
-                    textAlign: 'left',
-                    padding: '9px 12px',
-                    borderRadius: 8,
-                    border: `1px solid ${active ? c.accent : c.border}`,
-                    background: active ? c.selected : c.inputBg,
-                    color: c.text,
-                    cursor: 'pointer',
-                    fontFamily: 'inherit'
-                  }}
-                >
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{option.label}</div>
-                  {option.description && (
-                    <div style={{ fontSize: 11, color: c.textSecondary, marginTop: 2 }}>
-                      {option.description}
-                    </div>
-                  )}
-                </button>
-              )
-            })}
-            <button
-              onClick={onCustom}
+        )}
+
+        <div style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.5 }}>
+          {question.header && (
+            <span
               style={{
-                textAlign: 'left',
-                padding: '9px 12px',
-                borderRadius: 8,
-                border: `1px dashed ${c.border}`,
-                background: 'transparent',
-                color: c.textSecondary,
-                cursor: 'pointer',
-                fontFamily: 'inherit',
-                fontSize: 13,
-                fontWeight: 600
+                display: 'inline-block',
+                fontSize: 10,
+                color: c.accent,
+                border: `1px solid ${c.accent}`,
+                borderRadius: 5,
+                padding: '2px 6px',
+                marginRight: 8
               }}
             >
-              ✎ Свой ответ — напишу в чате
-            </button>
-          </div>
+              {question.header}
+            </span>
+          )}
+          {question.question}
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {question.options.map((option) => {
+            const active = picked.includes(option.label)
+            return (
+              <button
+                key={option.label}
+                onClick={() => choose(option.label)}
+                style={{
+                  textAlign: 'left',
+                  padding: '8px 11px',
+                  borderRadius: 8,
+                  border: `1px solid ${active ? c.accent : c.border}`,
+                  background: active ? c.selected : c.inputBg,
+                  color: c.text,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit'
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 600 }}>{option.label}</div>
+                {option.description && (
+                  <div style={{ fontSize: 11, color: c.textSecondary, marginTop: 2 }}>
+                    {option.description}
+                  </div>
+                )}
+              </button>
+            )
+          })}
+        </div>
+
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            value={custom}
+            onChange={(event) => setCustom(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') sendCustom()
+            }}
+            placeholder="Или напиши свой ответ…"
+            style={inputStyle}
+          />
+          <button
+            onClick={sendCustom}
+            disabled={!custom.trim()}
+            style={{
+              flexShrink: 0,
+              padding: '8px 14px',
+              borderRadius: 8,
+              border: 'none',
+              background: custom.trim() ? c.accent : c.disabledBtn,
+              color: '#fff',
+              fontSize: 13,
+              fontWeight: 600,
+              cursor: custom.trim() ? 'pointer' : 'default',
+              fontFamily: 'inherit'
+            }}
+          >
+            Ответить
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
           <button
             onClick={onReject}
             style={{
-              padding: '8px 14px',
+              padding: '6px 12px',
               borderRadius: 8,
               border: `1px solid ${c.border}`,
-              background: c.inputBg,
+              background: 'transparent',
               color: c.textSecondary,
               cursor: 'pointer',
               fontFamily: 'inherit',
-              fontSize: 13
+              fontSize: 12
             }}
           >
             Отмена
           </button>
           {multiple && (
             <button
-              onClick={next}
+              onClick={() => onAnswer(picked)}
               disabled={picked.length === 0}
               style={{
-                padding: '8px 16px',
+                padding: '6px 14px',
                 borderRadius: 8,
                 border: 'none',
-                background: c.accent,
+                background: picked.length ? c.accent : c.disabledBtn,
                 color: '#fff',
-                cursor: picked.length === 0 ? 'default' : 'pointer',
-                fontFamily: 'inherit',
-                fontSize: 13,
+                fontSize: 12,
                 fontWeight: 600,
-                opacity: picked.length === 0 ? 0.5 : 1
+                cursor: picked.length ? 'pointer' : 'default',
+                fontFamily: 'inherit'
               }}
             >
               Далее

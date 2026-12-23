@@ -94,7 +94,8 @@ const api: IpcApi = {
   mediaLoad: (req) => ipcRenderer.invoke(IPC.MediaLoad, req),
   bannerCompose: (req) => ipcRenderer.invoke(IPC.BannerCompose, req),
   bannerPlaceProduct: (req) => ipcRenderer.invoke(IPC.BannerPlaceProduct, req),
-  bannerInpaint: (req) => ipcRenderer.invoke(IPC.BannerInpaint, req)
+  bannerInpaint: (req) => ipcRenderer.invoke(IPC.BannerInpaint, req),
+  bannerCutProduct: (req) => ipcRenderer.invoke(IPC.BannerCutProduct, req)
 }
 
 contextBridge.exposeInMainWorld(IPC_API_KEY, api)

@@ -31,6 +31,7 @@ import {
   type BannerConfig,
   type BannerPlaceProductRequest,
   type BannerInpaintRequest,
+  type BannerCutProductRequest,
   BANNER_INPAINT_MODEL,
   bannerEditSize,
   parseBannerSize,
@@ -1222,6 +1223,43 @@ app.whenReady().then(async () => {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       return { ok: false, error: `Ошибка наложения товара: ${message}` }
+    }
+  })
+
+  /**
+   * Вырезка товара в RGBA — бесплатный локальный шаг перед режимом
+   * «вписать в фон»: модель получает чистое украшение как reference.
+   */
+  ipcMain.handle(IPC.BannerCutProduct, async (_e, req: BannerCutProductRequest): Promise<BannerResult> => {
+    let tmp = ''
+    try {
+      const script = join(bannerResourcesDir(), 'cut_product.py')
+      if (!existsSync(script)) {
+        return { ok: false, error: 'Скрипт вырезки товара не найден. Перезапусти приложение.' }
+      }
+      const match = /^data:[^;,]+;base64,([\s\S]+)$/.exec(req.product)
+      if (!match) return { ok: false, error: 'Некорректные данные фото товара' }
+
+      const jobId = `cut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      tmp = join(tmpdir(), jobId)
+      await mkdir(tmp, { recursive: true })
+      const productPath = join(tmp, 'product.png')
+      const outPath = join(tmp, 'cut.png')
+      const cfgPath = join(tmp, 'config.json')
+      await writeFile(productPath, Buffer.from(match[1] ?? '', 'base64'))
+      await writeFile(cfgPath, JSON.stringify({ product: productPath, output: outPath }), 'utf8')
+      const py = await findPython()
+      await execFileAsync(py[0], [...py.slice(1), script, cfgPath], {
+        timeout: 120000,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+      })
+      const png = await readFile(outPath)
+      return { ok: true, dataUrl: `data:image/png;base64,${png.toString('base64')}` }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { ok: false, error: `Ошибка вырезки товара: ${message}` }
+    } finally {
+      if (tmp) void rm(tmp, { recursive: true, force: true }).catch(() => {})
     }
   })
 

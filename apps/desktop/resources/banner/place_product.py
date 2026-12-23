@@ -22,15 +22,26 @@ import banner as engine  # noqa: E402  — общие cover_resize и т.д.
 def _cut_product(path):
     prod = np.array(Image.open(path).convert("RGB"))
     h, w = prod.shape[:2]
-    candidate = (prod.min(axis=2) >= 245).astype(np.uint8)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(candidate, connectivity=8)
-    background = np.zeros((h, w), np.uint8)
-    for i in range(1, count):
-        x, y, cw, ch, area = stats[i]
-        touches_border = x == 0 or y == 0 or x + cw == w or y + ch == h
-        # Крупные замкнутые белые зоны — дырка внутри кольца: тоже прозрачные.
-        if touches_border or area > 8000:
-            background[labels == i] = 255
+    mx = prod.max(axis=2)
+    mn = prod.min(axis=2)
+
+    def drop(mask, large_too):
+        """Удалить светлые зоны, связанные с краем; при large_too — и крупные дырки."""
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        out = np.zeros((h, w), np.uint8)
+        for i in range(1, count):
+            x, y, cw, ch, area = stats[i]
+            touches_border = x == 0 or y == 0 or x + cw == w or y + ch == h
+            if touches_border or (large_too and area > 8000):
+                out[labels == i] = 255
+        return out
+
+    # Почти белый фон удаляем вместе с крупными замкнутыми зонами (дырка в кольце).
+    near_white = (mn >= 245).astype(np.uint8)
+    # Мягкая серая тень на белом фото тоже фон, но блики металла трогать нельзя:
+    # они низконасыщенные, но не связаны с краем снимка.
+    soft_shadow = ((mn >= 205) & ((mx - mn) <= 18)).astype(np.uint8)
+    background = cv2.bitwise_or(drop(near_white, True), drop(soft_shadow, False))
     alpha = 255 - cv2.GaussianBlur(background, (5, 5), 1.0)
     rgba = np.dstack([prod, alpha])
     ys, xs = np.where(alpha > 8)

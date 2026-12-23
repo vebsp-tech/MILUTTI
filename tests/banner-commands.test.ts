@@ -4,6 +4,8 @@ import {
   bannerBackgroundPrompt,
   bannerGenerationCost,
   bannerImageSize,
+  bannerIntegrateCost,
+  bannerIntegratePrompt,
   bannerPhotoPrompt,
   parseBannerCommand
 } from '../apps/desktop/src/renderer/src/lib/bannerCommands'
@@ -54,6 +56,25 @@ describe('parseBannerCommand', () => {
     expect(cmd?.size).toBe('1920x630')
     expect(cmd?.backgroundPrompt).toBe('новогодний фон')
   })
+
+  it('режим товара по умолчанию — модель, локальный задаётся отдельно', () => {
+    const model = parseBannerCommand('/баннер 1920x630 шёлк')
+    expect(model?.productMode).toBe('model')
+    const local = parseBannerCommand('/баннер 1920x630 шёлк режим=локально')
+    expect(local?.productMode).toBe('local')
+    expect(local?.backgroundPrompt).toBe('шёлк')
+    expect(parseBannerCommand('/баннер 1920x630 шёлк mode=local')?.productMode).toBe('local')
+  })
+
+  it('режим вписать товар понимает качество hd и 4k', () => {
+    const base = parseBannerCommand('/баннер 1920x630 "новогодний фон" режим=вписать')
+    expect(base?.productMode).toBe('integrate')
+    expect(base?.integrateQuality).toBe('hd')
+    const hi = parseBannerCommand('/баннер 1920x630 режим=вписать качество=4k')
+    expect(hi?.productMode).toBe('integrate')
+    expect(hi?.integrateQuality).toBe('4k')
+    expect(parseBannerCommand('/баннер 1920x630 режим=вписать quality=HD')?.integrateQuality).toBe('hd')
+  })
 })
 
 describe('баннер: размеры', () => {
@@ -97,5 +118,23 @@ describe('баннер: промпты и стоимость', () => {
   it('фон с фото стоит столько же, сколько обычная картинка', () => {
     const price = IMAGE_MODELS[0]?.imagePrice ?? 0
     expect(bannerGenerationCost()).toBe(Math.ceil(price * BILLING_MARKUP))
+  })
+
+  it('рецепт вписывания не вклеивает пиксели и не просит текст', () => {
+    const cmd = parseBannerCommand('/баннер 1920x630 "ёлка с шарами" режим=вписать')
+    expect(cmd).not.toBeNull()
+    if (!cmd) return
+    const prompt = bannerIntegratePrompt(cmd)
+    expect(prompt).toContain('СТРОГО ПО ЦЕНТРУ')
+    expect(prompt).toContain('#6a4238')
+    expect(prompt).toContain('ёлка с шарами')
+    expect(prompt).toContain('нет ни одного текста')
+    expect(prompt).not.toContain('пиксели будут восстановлены')
+  })
+
+  it('стоимость вписывания растёт с качеством', () => {
+    expect(bannerIntegrateCost('hd')).toBe(Math.ceil(5.15 * BILLING_MARKUP))
+    expect(bannerIntegrateCost('4k')).toBe(Math.ceil(7.32 * BILLING_MARKUP))
+    expect(bannerIntegrateCost('4k')).toBeGreaterThan(bannerIntegrateCost('hd'))
   })
 })

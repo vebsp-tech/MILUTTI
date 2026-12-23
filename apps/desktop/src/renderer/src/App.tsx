@@ -5,6 +5,8 @@ import {
   FALLBACK_CHAIN,
   BILLING_INFO,
   PROVIDER_INFO,
+  BANNER_INTEGRATE_MODEL,
+  BANNER_INTEGRATE_QUALITIES,
   defaultModelForProvider,
   parseBannerSize,
   assessComplexity,
@@ -49,7 +51,7 @@ import { AttachmentStrip, ToolCallChip, TypingIndicator, typingKeyframes } from 
 import { SettingsView } from './components/SettingsView'
 import { UpdateBanner } from './components/UpdateBanner'
 import { AccountPanel } from './components/AccountPanel'
-import { QuestionDialog, type QuestionFlow } from './components/QuestionDialog'
+import { QuestionCard, type QuestionFlow } from './components/QuestionDialog'
 import { MediaConfirmDialog } from './components/MediaConfirmDialog'
 import { BannerConfirmDialog } from './components/BannerConfirmDialog'
 import { MediaView } from './components/MediaView'
@@ -63,6 +65,8 @@ import {
   bannerImageSize,
   bannerPhotoPrompt,
   bannerInpaintPrompt,
+  bannerIntegrateCost,
+  bannerIntegratePrompt,
   bannerWithPhotoCost,
   parseBannerCommand,
   type BannerCommand,
@@ -147,7 +151,6 @@ function App(): React.ReactElement {
   }, [])
   const [engine, setEngine] = useState<EngineStatus | null>(null)
   const [questionFlow, setQuestionFlow] = useState<QuestionFlow | null>(null)
-  const customAnswerRef = useRef<QuestionFlow | null>(null)
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
@@ -240,6 +243,27 @@ function App(): React.ReactElement {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const pendingRef = useRef<PendingItem[]>([])
   const sendingRef = useRef(false)
+  /** Ключ последнего отправленного сообщения — чтобы привязать к нему ответ. */
+  const replyTargetRef = useRef<Record<string, string>>({})
+  /** Номер отправки: помогает не стереть привязку к новому сообщению поздним error-ом. */
+  const replyEpochRef = useRef<Record<string, number>>({})
+  const interruptedEpochRef = useRef<Record<string, number>>({})
+  /** Снять «отвечаю…», если ответ не пришёл (ошибка/прерывание). */
+  const clearReplyTarget = (sessionId: string): void => {
+    // Error от прерывания может прилететь уже после новой отправки —
+    // тогда трогать свежую привязку нельзя.
+    const interrupted = interruptedEpochRef.current[sessionId]
+    const current = replyEpochRef.current[sessionId] ?? 0
+    if (interrupted !== undefined && interrupted < current) {
+      delete interruptedEpochRef.current[sessionId]
+      return
+    }
+    delete interruptedEpochRef.current[sessionId]
+    const key = replyTargetRef.current[sessionId]
+    if (!key) return
+    delete replyTargetRef.current[sessionId]
+    setChat((prev) => prev.map((e) => (e.key === key ? { ...e, awaitingReply: false } : e)))
+  }
   /** Занятость по сессиям: ответ в одном чате не блокирует остальные. */
   const busyBySessionRef = useRef<Record<string, boolean>>({})
   /** Сообщения с медиа из чатов — живут отдельно от истории движка. */
@@ -608,19 +632,17 @@ function App(): React.ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine?.state, dynamicModels.length])
 
-  // Вопросы модели: показываем по одному, «Свой ответ» пишется в чат.
+  // Вопросы модели: карточка в ленте чата, свой ответ печатается прямо в ней.
   useEffect(() => {
     return api.onQuestionEvent((event) => {
       if (event.type === 'request') {
         const request: QuestionRequest = event.request
-        customAnswerRef.current = null
         setQuestionFlow({
           request,
           step: 0,
           answers: request.questions.map(() => [])
         })
       } else {
-        customAnswerRef.current = null
         setQuestionFlow(null)
       }
     })
@@ -639,25 +661,33 @@ function App(): React.ReactElement {
     setQuestionFlow(null)
   }
 
-  const questionCustom = (): void => {
-    if (!questionFlow) return
-    customAnswerRef.current = questionFlow
+  const questionCustom = (text: string): void => {
+    if (!questionFlow || !text.trim()) return
+    const flow = questionFlow
+    const answers = flow.answers.map((item) => [...item])
+    answers[flow.step] = [text.trim()]
+    if (flow.step + 1 < flow.request.questions.length) {
+      setQuestionFlow({ ...flow, step: flow.step + 1, answers })
+      return
+    }
+    void api.questionReply(flow.request.id, answers).catch(() => {})
     setQuestionFlow(null)
-    appendSystemNotice(
-      setChat,
-      'question',
-      'Напиши свой ответ в чате — он уйдёт модели как ответ на вопрос.'
-    )
-    requestAnimationFrame(() => draftRef.current?.focus())
   }
 
   const questionRejectCurrent = (): void => {
     const flow = questionFlow
     if (!flow) return
     void api.questionReject(flow.request.id).catch(() => {})
-    customAnswerRef.current = null
     setQuestionFlow(null)
   }
+
+  // Карточка вопроса появляется внизу ленты — подскроллим к ней.
+  useEffect(() => {
+    if (!questionFlow) return
+    requestAnimationFrame(() => {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    })
+  }, [questionFlow?.request.id, questionFlow?.step])
 
   /** Служебный маркер [[файл:имя]] в ответе модели → вложение из папки «Медиа». */
   const resolveInlineFile = (text: string, key: string): void => {
@@ -681,19 +711,27 @@ function App(): React.ReactElement {
     const off = api.onSessionEvent((event: SessionEvent) => {
       if (event.type === 'message-start') {
         if (event.sessionId !== activeIdRef.current) return
-        setChat((prev) =>
-          prev.some((e) => e.key === event.messageId)
-            ? prev
-            : [
-                ...prev,
-                {
-                  key: event.messageId,
-                  role: event.role,
-                  content: event.text,
-                  ts: event.ts
-                }
-              ]
-        )
+        // Ответ привязывается к последнему отправленному сообщению —
+        // именно оно могло ждать в очереди.
+        const replyTo =
+          event.role === 'assistant' ? replyTargetRef.current[event.sessionId] : undefined
+        if (replyTo) delete replyTargetRef.current[event.sessionId]
+        setChat((prev) => {
+          const base = replyTo
+            ? prev.map((e) => (e.key === replyTo ? { ...e, awaitingReply: false } : e))
+            : prev
+          if (base.some((e) => e.key === event.messageId)) return base
+          return [
+            ...base,
+            {
+              key: event.messageId,
+              role: event.role,
+              content: event.text,
+              ts: event.ts,
+              ...(replyTo ? { replyToKey: replyTo } : {})
+            }
+          ]
+        })
         return
       }
       if (event.type === 'message-delta') {
@@ -709,14 +747,20 @@ function App(): React.ReactElement {
       }
       if (event.type === 'message-end') {
         if (event.sessionId !== activeIdRef.current) return
+        const replyTo = replyTargetRef.current[event.sessionId]
+        if (replyTo) delete replyTargetRef.current[event.sessionId]
         setChat((prev) => {
-          const idx = prev.findIndex((e) => e.key === event.messageId)
-          const next = [...prev]
+          const next = replyTo
+            ? prev.map((e) => (e.key === replyTo ? { ...e, awaitingReply: false } : e))
+            : [...prev]
+          const idx = next.findIndex((e) => e.key === event.messageId)
           const entry: ChatEntry = {
             key: event.messageId,
             role: idx >= 0 ? next[idx].role : 'assistant',
             content: event.text,
-            ts: event.ts
+            ts: event.ts,
+            // message-end пересоздаёт запись — переносим привязку из message-start.
+            replyToKey: idx >= 0 ? next[idx].replyToKey : replyTo
           }
           if (idx < 0) next.push(entry)
           else next[idx] = entry
@@ -728,35 +772,46 @@ function App(): React.ReactElement {
       if (event.type === 'message') {
         // Сообщения фоновых сессий не должны попадать в активный чат.
         if (event.sessionId !== activeIdRef.current) return
+        const isAssistant = event.message.role === 'assistant'
+        const replyTo = isAssistant ? replyTargetRef.current[event.sessionId] : undefined
+        if (replyTo) delete replyTargetRef.current[event.sessionId]
         setChat((prev) => {
+          const base = replyTo
+            ? prev.map((e) => (e.key === replyTo ? { ...e, awaitingReply: false } : e))
+            : prev
           const entry: ChatEntry = {
             key: event.messageId,
             role: event.message.role,
             content: event.message.content,
-            ts: event.message.ts
+            ts: event.message.ts,
+            ...(replyTo ? { replyToKey: replyTo } : {})
           }
-          const localIdx = prev.findIndex(
+          const localIdx = base.findIndex(
             (e) =>
               e.key.startsWith('local-') &&
               e.role === 'user' &&
               e.content === event.message.content
           )
           if (localIdx >= 0) {
-            const next = [...prev]
+            const next = [...base]
             next[localIdx] = {
               ...entry,
-              attachments: prev[localIdx].attachments,
-              ts: prev[localIdx].ts
+              attachments: base[localIdx].attachments,
+              ts: base[localIdx].ts,
+              // Эхо движка меняет key — сохраняем локальный и метку ожидания,
+              // иначе цитата в ответе не найдёт исходное сообщение.
+              originKey: base[localIdx].originKey ?? base[localIdx].key,
+              awaitingReply: base[localIdx].awaitingReply
             }
             return next
           }
-          const idx = prev.findIndex((e) => e.key === event.messageId)
+          const idx = base.findIndex((e) => e.key === event.messageId)
           if (idx >= 0) {
-            const next = [...prev]
+            const next = [...base]
             next[idx] = entry
             return next
           }
-          return [...prev, entry]
+          return [...base, entry]
         })
         resolveInlineFile(event.message.content, event.messageId)
         return
@@ -850,6 +905,7 @@ function App(): React.ReactElement {
         )
       } else if (event.type === 'fallback-exhausted') {
         const failedSid = event.sessionId
+        clearReplyTarget(failedSid)
         delete busyBySessionRef.current[failedSid]
         const failedWaiter = idleWaitersRef.current.get(failedSid)
         idleWaitersRef.current.delete(failedSid)
@@ -867,6 +923,7 @@ function App(): React.ReactElement {
         appendSystemNotice(setChat, 'fbex', event.error)
       } else if (event.type === 'error') {
         const failedSid = event.sessionId
+        clearReplyTarget(failedSid)
         delete busyBySessionRef.current[failedSid]
         const errorWaiter = idleWaitersRef.current.get(failedSid)
         idleWaitersRef.current.delete(failedSid)
@@ -881,7 +938,12 @@ function App(): React.ReactElement {
         setSessionAnswered((prev) =>
           prev[event.sessionId] === true ? prev : { ...prev, [event.sessionId]: true }
         )
-        appendSystemNotice(setChat, 'err', event.error)
+        appendSystemNotice(
+          setChat,
+          'err',
+          event.error,
+          event.error.startsWith('Генерация остановлена')
+        )
       }
     })
     return off
@@ -1583,10 +1645,42 @@ function App(): React.ReactElement {
 
     try {
       const attached = files.find((f) => isImageMime(attachmentMime(f.uri)))?.uri ?? ''
+      const integrate = !!attached && command.productMode === 'integrate'
+      const quality = command.integrateQuality ?? 'hd'
       let baseBackground = command.reuse && !attached
         ? (lastBannerRef.current?.background ?? '')
         : ''
-      if (!baseBackground) {
+
+      if (integrate) {
+        // Зафиксированный рецепт: локально вырезаем товар, модель сама рисует
+        // его в сцене. Отдельный фон не генерируется, пиксели не вклеиваются.
+        if (typeof api.bannerCutProduct !== 'function') {
+          fail('Перезапусти приложение: вырезка товара ещё не подключена.')
+          return
+        }
+        upsertMediaEntry(sessionId, { ...pending, content: 'Вырезаю товар…' })
+        const cut = await api.bannerCutProduct({ product: attached })
+        if (!cut.ok || !cut.dataUrl) {
+          fail(`Не удалось вырезать товар: ${cut.error ?? 'ошибка вырезки'}`)
+          return
+        }
+        upsertMediaEntry(sessionId, {
+          ...pending,
+          content: `Вписываю товар в сцену (${BANNER_INTEGRATE_QUALITIES[quality].label})…`
+        })
+        const generated = await api.mediaImageGenerate({
+          model: BANNER_INTEGRATE_MODEL,
+          prompt: bannerIntegratePrompt(command),
+          image: cut.dataUrl,
+          size: BANNER_INTEGRATE_QUALITIES[quality].size,
+          n: 1
+        })
+        if (!generated.ok || !generated.images?.length) {
+          fail(`Не удалось вписать товар: ${generated.error ?? 'провайдер не вернул результат'}`)
+          return
+        }
+        baseBackground = generated.images[0] ?? ''
+      } else if (!baseBackground) {
         const generated = await api.mediaImageGenerate({
           model: command.model,
           prompt: attached
@@ -1617,30 +1711,52 @@ function App(): React.ReactElement {
       let savedBackground = baseBackground
       let inpaintBackground = baseBackground
 
-      // Фото товара: модель подстраивает ткань под украшение по маске, а исходные
-      // пиксели изделия вклеиваются поверх — огранка и детали не искажаются.
-      // Один проход на запрошенном размере (кратном 16 для модели редактирования).
-      if (attached) {
-        if (typeof api.bannerInpaint !== 'function') {
-          fail('Перезапусти приложение: inpainting ещё не подключён.')
-          return
-        }
-        upsertMediaEntry(sessionId, { ...pending, content: 'Подстраиваю ткань под товар…' })
+      // Два других режима с фото: маска + вклейка пикселей или локальное
+      // наложение. Один проход на размере, кратном 16 для модели редактирования.
+      if (attached && !integrate) {
         const dims = parseBannerSize(command.size) ?? { width: 1920, height: 630 }
-        const inpainted = await api.bannerInpaint({
-          background: baseBackground,
-          product: attached,
-          size: command.size,
-          prompt: bannerInpaintPrompt(command),
-          centerX: Math.round(dims.width / 2),
-          centerY: Math.round(dims.height / 2)
-        })
-        if (!inpainted.ok || !inpainted.dataUrl) {
-          fail(`Не удалось подстроить фон: ${inpainted.error ?? 'ошибка inpainting'}`)
-          return
+        const centerX = Math.round(dims.width / 2)
+        const centerY = Math.round(dims.height / 2)
+        if (command.productMode === 'local') {
+          if (typeof api.bannerPlaceProduct !== 'function') {
+            fail('Перезапусти приложение: наложение товара ещё не подключено.')
+            return
+          }
+          upsertMediaEntry(sessionId, { ...pending, content: 'Накладываю товар…' })
+          const placed = await api.bannerPlaceProduct({
+            background: baseBackground,
+            product: attached,
+            size: command.size,
+            centerX,
+            centerY
+          })
+          if (!placed.ok || !placed.dataUrl) {
+            fail(`Не удалось наложить товар: ${placed.error ?? 'ошибка наложения'}`)
+            return
+          }
+          inpaintBackground = placed.dataUrl
+          savedBackground = placed.dataUrl
+        } else {
+          if (typeof api.bannerInpaint !== 'function') {
+            fail('Перезапусти приложение: inpainting ещё не подключён.')
+            return
+          }
+          upsertMediaEntry(sessionId, { ...pending, content: 'Подстраиваю ткань под товар…' })
+          const inpainted = await api.bannerInpaint({
+            background: baseBackground,
+            product: attached,
+            size: command.size,
+            prompt: bannerInpaintPrompt(command),
+            centerX,
+            centerY
+          })
+          if (!inpainted.ok || !inpainted.dataUrl) {
+            fail(`Не удалось подстроить фон: ${inpainted.error ?? 'ошибка inpainting'}`)
+            return
+          }
+          inpaintBackground = inpainted.dataUrl
+          savedBackground = inpainted.dataUrl
         }
-        inpaintBackground = inpainted.dataUrl
-        savedBackground = inpainted.dataUrl
       }
 
       for (let i = 0; i < sizes.length; i += 1) {
@@ -1694,14 +1810,21 @@ function App(): React.ReactElement {
     files: SessionAttachment[],
     localKey: string
   ): Promise<void> => {
-    // Помеченное как «в очереди» сообщение уже показано — просто снимаем метку.
-    setChat((prev) => prev.map((e) => (e.key === localKey ? { ...e, queued: false } : e)))
+    // «В очереди» снимаем, но оставляем «отвечаю…» до прихода ответа.
+    setChat((prev) =>
+      prev.map((e) =>
+        e.key === localKey ? { ...e, queued: false, awaitingReply: true } : e
+      )
+    )
+    replyTargetRef.current[sessionId] = localKey
+    replyEpochRef.current[sessionId] = (replyEpochRef.current[sessionId] ?? 0) + 1
     busyBySessionRef.current[sessionId] = true
     setSessionBusy((prev) => ({ ...prev, [sessionId]: true }))
     try {
       await applyAutoModel(sessionId, content, files.length)
       await api.sessionSend(sessionId, content, files)
     } catch (err) {
+      clearReplyTarget(sessionId)
       appendSystemNotice(
         setChat,
         'err',
@@ -1728,29 +1851,6 @@ function App(): React.ReactElement {
     const content = draft
     const files = attachments
     if (!content.trim() && files.length === 0) return
-
-    // «Свой ответ»: следующее сообщение в чате — это ответ на вопрос модели.
-    const pendingQuestion = customAnswerRef.current
-    if (pendingQuestion && activeId === pendingQuestion.request.sessionId) {
-      const answer = content.trim()
-      if (!answer) return
-      clearDraft()
-      const key = makeLocalKey()
-      appendLocalMessage(answer, [], key, false)
-      const answers = pendingQuestion.answers.map((item: string[]) => [...item])
-      answers[pendingQuestion.step] = [answer]
-      customAnswerRef.current = null
-      if (pendingQuestion.step + 1 < pendingQuestion.request.questions.length) {
-        setQuestionFlow({
-          ...pendingQuestion,
-          step: pendingQuestion.step + 1,
-          answers
-        })
-      } else {
-        void api.questionReply(pendingQuestion.request.id, answers).catch(() => {})
-      }
-      return
-    }
 
     // Показать уже готовый файл из папки «Медиа» — без генерации и без списания.
     const showFile = /^\/(файл|показать|file)\s+(\S+)$/i.exec(content.trim())
@@ -1799,7 +1899,13 @@ function App(): React.ReactElement {
     const bannerCommand = parseBannerCommand(content)
     if (bannerCommand) {
       const hasPhoto = files.some((f) => isImageMime(attachmentMime(f.uri)))
-      const cost = hasPhoto ? bannerWithPhotoCost() : bannerCommand.cost
+      const cost = !hasPhoto
+        ? bannerCommand.cost
+        : bannerCommand.productMode === 'integrate'
+          ? bannerIntegrateCost(bannerCommand.integrateQuality ?? 'hd')
+          : bannerCommand.productMode === 'local'
+            ? bannerCommand.cost
+            : bannerWithPhotoCost()
       if (cost > 0) {
         const account = await api.accountStatus().catch(() => ({ state: 'signed-out' as const }))
         if ((!settings.vipMode || !isSuperAdmin) && account.state !== 'signed-in') {
@@ -1812,7 +1918,7 @@ function App(): React.ReactElement {
         }
         setBannerConfirm({
           sessionId: activeId,
-          command: { ...bannerCommand, cost },
+          command: bannerCommand,
           source: content.trim(),
           hasPhoto,
           files
@@ -1936,6 +2042,7 @@ function App(): React.ReactElement {
     const key = makeLocalKey()
     clearDraft()
     appendLocalMessage(content, files, key, false)
+    interruptedEpochRef.current[sid] = replyEpochRef.current[sid] ?? 0
     try {
       await api.sessionInterrupt(sid)
     } catch {
@@ -1947,6 +2054,7 @@ function App(): React.ReactElement {
 
   const interrupt = async (): Promise<void> => {
     if (!activeId) return
+    interruptedEpochRef.current[activeId] = replyEpochRef.current[activeId] ?? 0
     try {
       await api.sessionInterrupt(activeId)
     } catch {
@@ -2715,7 +2823,11 @@ function App(): React.ReactElement {
               )
               if (entry.role === 'user') {
                 return (
-                  <div key={entry.key} style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <div
+                    key={entry.key}
+                    id={`msg-${entry.key}`}
+                    style={{ display: 'flex', justifyContent: 'flex-end' }}
+                  >
                     <div
                       style={{
                         maxWidth: '72%',
@@ -2754,6 +2866,20 @@ function App(): React.ReactElement {
                           в очереди
                         </span>
                       )}
+                      {entry.awaitingReply && (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: c.textSecondary,
+                            border: `1px solid ${c.textSecondary}`,
+                            borderRadius: 6,
+                            padding: '1px 6px',
+                            marginTop: 4
+                          }}
+                        >
+                          отвечаю…
+                        </span>
+                      )}
                       {timeLine}
                     </div>
                   </div>
@@ -2764,8 +2890,8 @@ function App(): React.ReactElement {
                   <div
                     key={entry.key}
                     style={{
-                      background: c.errorBg,
-                      color: c.errorText,
+                      background: entry.neutral ? c.userBubble : c.errorBg,
+                      color: entry.neutral ? c.textSecondary : c.errorText,
                       borderRadius: 10,
                       padding: '10px 14px',
                       fontSize: 13,
@@ -2780,6 +2906,49 @@ function App(): React.ReactElement {
               }
               return (
                 <div key={entry.key} style={{ fontSize: 14, lineHeight: 1.6 }}>
+                  {entry.replyToKey &&
+                    (() => {
+                      // Показываем, на какое сообщение (в том числе из очереди) отвечает ассистент.
+                      // Эхо движка могло заменить локальный key — ищем и по originKey.
+                      const source = chat.find(
+                        (e) =>
+                          e.key === entry.replyToKey || e.originKey === entry.replyToKey
+                      )
+                      if (!source) return null
+                      const raw =
+                        source.content.trim() ||
+                        (source.attachments?.length ? 'вложение' : 'сообщение')
+                      const preview = raw.length > 90 ? `${raw.slice(0, 90)}…` : raw
+                      return (
+                        <button
+                          type="button"
+                          title="Перейти к сообщению, на которое отвечает ассистент"
+                          onClick={() =>
+                            document
+                              .getElementById(`msg-${source.key}`)
+                              ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                          }
+                          style={{
+                            display: 'block',
+                            maxWidth: '100%',
+                            margin: '0 0 4px',
+                            padding: '0 0 0 8px',
+                            border: 'none',
+                            borderLeft: `2px solid ${c.accent}`,
+                            background: 'transparent',
+                            color: c.textSecondary,
+                            fontSize: 11,
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          ↳ Ответ на: {preview}
+                        </button>
+                      )
+                    })()}
                   {(() => {
                     const tc = parseRawToolJson(entry.content)
                     if (tc) return <ToolCallChip tool={tc.tool} raw={entry.content} c={c} />
@@ -2799,6 +2968,15 @@ function App(): React.ReactElement {
                 </div>
               )
             })}
+            {questionFlow && questionFlow.request.sessionId === activeId && (
+              <QuestionCard
+                palette={c}
+                flow={questionFlow}
+                onAnswer={questionNext}
+                onCustom={questionCustom}
+                onReject={questionRejectCurrent}
+              />
+            )}
             {activeBusy && (
               <TypingIndicator
                 c={c}
@@ -3274,13 +3452,6 @@ function App(): React.ReactElement {
           )}
         </section>
       )}
-      <QuestionDialog
-        palette={c}
-        flow={questionFlow}
-        onNext={questionNext}
-        onCustom={questionCustom}
-        onReject={questionRejectCurrent}
-      />
       {mediaConfirm && (
         <MediaConfirmDialog
           palette={c}
@@ -3300,11 +3471,11 @@ function App(): React.ReactElement {
           command={bannerConfirm.command}
           hasPhoto={bannerConfirm.hasPhoto}
           onCancel={() => setBannerConfirm(null)}
-          onConfirm={() => {
+          onConfirm={(chosen) => {
             const job = bannerConfirm
             setBannerConfirm(null)
             clearDraft()
-            void executeBannerCommand(job.sessionId, job.command, job.source, job.files)
+            void executeBannerCommand(job.sessionId, chosen, job.source, job.files)
           }}
         />
       )}

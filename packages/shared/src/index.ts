@@ -57,7 +57,8 @@ export const IPC = {
   MediaLoad: 'media:load',
   BannerCompose: 'banner:compose',
   BannerPlaceProduct: 'banner:place-product',
-  BannerInpaint: 'banner:inpaint'
+  BannerInpaint: 'banner:inpaint',
+  BannerCutProduct: 'banner:cut-product'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -318,6 +319,30 @@ export interface BannerResult {
 
 /** Модель, которая умеет редактировать изображение по маске (inpainting). */
 export const BANNER_INPAINT_MODEL = 'openai/gpt-image-2.6-flare'
+
+/**
+ * Проверенный рецепт «вписать товар в фон»: вырезанное фото подаётся модели
+ * как reference, и она сама рисует украшение вместе со светом и тенью.
+ * Вклейки исходных пикселей нет — поэтому товар не выглядит наклейкой.
+ */
+export const BANNER_INTEGRATE_MODEL = 'bytedance-seed/seedream-5-0-flash'
+
+/**
+ * Два рабочих размера генерации. Провайдер ограничивает вывод 4 624 220
+ * пикселями, поэтому 3840x1280 не принимается — «4K» здесь значит 3072x1024.
+ * providerCost — фактический расход провайдера, зафиксированный в тестах.
+ */
+export const BANNER_INTEGRATE_QUALITIES = {
+  hd: { label: 'HD', size: '2560x854', providerCost: 5.15 },
+  '4k': { label: '4K', size: '3072x1024', providerCost: 7.32 }
+} as const
+export type BannerIntegrateQuality = keyof typeof BANNER_INTEGRATE_QUALITIES
+
+/** Локальная вырезка товара с прозрачным фоном — бесплатный шаг перед генерацией. */
+export interface BannerCutProductRequest {
+  /** Исходное фото товара (data:image/...;base64). */
+  product: string
+}
 
 /**
  * Inpainting фона под товар: модель перерисовывает ткань вокруг кольца
@@ -838,6 +863,7 @@ export interface IpcApi {
   bannerCompose(req: BannerConfig): Promise<BannerResult>
   bannerPlaceProduct(req: BannerPlaceProductRequest): Promise<BannerResult>
   bannerInpaint(req: BannerInpaintRequest): Promise<BannerResult>
+  bannerCutProduct(req: BannerCutProductRequest): Promise<BannerResult>
 }
 
 export const IPC_API_KEY = '__miluttiIpcApi__'

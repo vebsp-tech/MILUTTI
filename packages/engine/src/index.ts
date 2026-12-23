@@ -462,6 +462,16 @@ function isRetryableProviderError(raw: string): boolean {
 
 function friendlyError(raw: string): string {
   const lower = raw.toLowerCase()
+  // Прерывание генерации пользователем — нормальное действие, не ошибка провайдера.
+  if (
+    lower.includes('step interrupted') ||
+    lower.includes('interrupted') ||
+    lower.includes('cancelled by user') ||
+    lower.includes('canceled by user') ||
+    (lower.includes('aborted') && !lower.includes('timeout'))
+  ) {
+    return 'Генерация остановлена. Новую информацию принял.'
+  }
   if (lower.includes('tokens per minute') || lower.includes('itpm')) {
     const model = /model `([^`]+)`/.exec(raw)?.[1]
     const who = model ? `Модель ${model} не ответила` : 'Модель не ответила'
@@ -491,7 +501,7 @@ function friendlyError(raw: string): string {
     return 'Провайдер отклонил запрос (доступ запрещён). Проверьте API-ключ в настройках.'
   }
   if (lower.includes('timeout') || lower.includes('econn') || lower.includes('enotfound') || lower.includes('fetch failed') || lower.includes('network')) {
-    return 'Не удалось связаться с провайдером. Проверьте интернет-соединение и повторите.'
+    return 'Связь с провайдером прервалась. Повтори запрос — если не пройдёт, попробуй позже или смени модель.'
   }
   if (lower.includes('500') || lower.includes('502') || lower.includes('503') || lower.includes('504') || lower.includes('bad gateway') || lower.includes('service unavailable')) {
     return 'Провайдер временно недоступен. Попробуйте ещё раз через пару минут.'
