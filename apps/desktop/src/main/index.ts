@@ -383,7 +383,9 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
       ? Math.round(raw.fontSize)
       : DEFAULT_SETTINGS.fontSize
   const activeKey = storedKeys[provider] ?? ''
-  const needKey = meta.envKey !== ''
+  // Бесплатные модели OpenCode (big-pickle, *-free) работают без ключа —
+  // иначе normalizeSettings откатывал бы их на meta.models[0].
+  const needKey = meta.envKey !== '' && !isFreeModel(provider, model)
   if (needKey && !activeKey) {
     return {
       provider,
@@ -925,8 +927,12 @@ app.whenReady().then(async () => {
       return { ok: false, models: [], error: 'Укажите ключ провайдера' }
     }
     try {
+      // OpenCode отдаёт публичный каталог без ключа; пустой или чужой Bearer
+      // вызывает HTTP 401, поэтому заголовок добавляем только при реальном ключе.
+      const headers: Record<string, string> = { Accept: 'application/json' }
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`
       const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+        headers,
         signal: AbortSignal.timeout(20000)
       })
       if (!res.ok) return { ok: false, models: [], error: `HTTP ${res.status}` }

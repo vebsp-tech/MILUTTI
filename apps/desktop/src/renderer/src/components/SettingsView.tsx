@@ -307,7 +307,10 @@ export function SettingsView({
                 onClick={async () => {
                   setModelsError('')
                   try {
-                    const key = draft.apiKeys[draft.provider]?.trim() || draft.apiKey?.trim() || ''
+                    // Legacy-поле apiKey относится к тому провайдеру, который
+                    // был выбран раньше: для OpenCode оно давало чужой ключ и 401.
+                    const key = draft.apiKeys[draft.provider]?.trim() ||
+                      (draft.provider === 'opencode' ? '' : draft.apiKey?.trim() || '')
                     const found = await onModelsFetch(draft.provider, key)
                     setModels(found)
                     if (!found.length) setModelsError('Провайдер вернул пустой список')
