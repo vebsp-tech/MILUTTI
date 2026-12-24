@@ -1149,10 +1149,33 @@ function App(): React.ReactElement {
     setSettingsBusy(true)
     setSettingsNotice(null)
     try {
+      const prevProvider = settings.provider
+      const prevModel = settings.model
       const res: SettingsSaveResult = await api.settingsSave(settingsDraft)
       if (res.ok) {
         setSettings(res.settings)
         setSettingsDraft(res.settings)
+        // Смена модели в настройках должна примениться к текущему чату: иначе
+        // активная сессия остаётся на старом (платном) провайдере и списывает,
+        // хотя в настройках уже выбрана бесплатная модель.
+        const modelChanged =
+          res.settings.provider !== prevProvider || res.settings.model !== prevModel
+        // Если в настройках стоит бесплатная OpenCode-модель, а сессия всё ещё
+        // на платном proxyapi — чиним и при обычном сохранении (иначе старая
+        // сессия остаётся «застрявшей» и продолжает списывать).
+        const sessionModelNow = activeId ? sessionModels[activeId] : undefined
+        const stuckOnPaid =
+          (sessionModelNow ? modelProvider(sessionModelNow) : undefined) === 'proxyapi' &&
+          res.settings.provider === 'opencode' &&
+          isFreeModel('opencode', res.settings.model)
+        if ((modelChanged || stuckOnPaid) && activeId) {
+          try {
+            await api.sessionModelSet(activeId, res.settings.model)
+            setSessionModels((m) => ({ ...m, [activeId]: res.settings.model }))
+          } catch {
+            /* движок перезапускается — модель подхватится позже */
+          }
+        }
         const modelLabel = res.settings.model
         setSettingsNotice({
           kind: 'ok',
@@ -2184,6 +2207,10 @@ function App(): React.ReactElement {
     error: 'Ошибка движка'
   }
   const activeSession = sessions.find((s) => s.id === activeId) ?? null
+  // Шапка должна показывать реальную модель сессии: провайдер выводим из неё,
+  // а не из настроек, иначе получается «OpenCode + tencent/hy4-flash» и списания.
+  const headerModel = sessionModels[activeId ?? ''] ?? settings.model
+  const headerProvider = modelProvider(headerModel) ?? settings.provider
   const engineStatusText = running
     ? `Движок запущен · порт ${engine?.port ?? '?'}`
     : engine
@@ -2652,8 +2679,8 @@ function App(): React.ReactElement {
             {settings.vipMode && isSuperAdmin && (
               <ChatModelControls
                 c={c}
-                provider={settings.provider}
-                model={sessionModels[activeId ?? ''] ?? settings.model}
+                provider={headerProvider}
+                model={headerModel}
                 apiKeys={settings.apiKeys}
                 onProviderChange={(next) => {
                   void switchModel(next, defaultModelForProvider(next))

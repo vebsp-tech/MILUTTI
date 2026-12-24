@@ -758,7 +758,8 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderMeta> = {
       'opencode/qwen3.8-max',
       'opencode/qwen3.8-omni-flash'
     ],
-    chainModel: 'opencode/big-pickle',
+    // По умолчанию берём бесплатную модель с 1M контекста, а не 200K Big Pickle.
+    chainModel: 'opencode/hy4-flash-free',
     keysUrl: 'https://opencode.ai/console',
     hint: 'Бесплатные модели (Big Pickle, hy4-flash-free и др.) работают без ключа. Платные модели OpenCode требуют ключ Console — оплата напрямую OpenCode.'
   }

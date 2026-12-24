@@ -26,7 +26,7 @@ describe('приоритетные модели', () => {
     expect(PROVIDER_INFO.opencode.models.slice(0, 9).every((m) => isFreeModel('opencode', m))).toBe(true)
     expect(PROVIDER_INFO.opencode.models).toContain('opencode/hy4-flash-free')
     expect(PROVIDER_INFO.opencode.models).toContain('opencode/gpt-5.4')
-    expect(defaultModelForProvider('opencode')).toBe('opencode/big-pickle')
+    expect(defaultModelForProvider('opencode')).toBe('opencode/hy4-flash-free')
   })
 
   it('бесплатные модели OpenCode не требуют ключ, платные требуют', () => {
