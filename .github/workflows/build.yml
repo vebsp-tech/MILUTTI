@@ -34,10 +34,10 @@ jobs:
             script: dist:mac:x64
             artifact: |
               apps/desktop/release/*/MILUTTI-*-x64.dmg
-              apps/desktop/release/*/MILUTTI-*-x64.zip
+              apps/desktop/release/*/MILUTTI-*-mac.zip
             ciArtifact: |
               apps/desktop/release/*/MILUTTI-*-x64.dmg
-              apps/desktop/release/*/MILUTTI-*-x64.zip
+              apps/desktop/release/*/MILUTTI-*-mac.zip
               apps/desktop/release/*/latest-mac.yml
             macArch: x64
           - name: macOS Apple Silicon arm64
@@ -45,10 +45,10 @@ jobs:
             script: dist:mac:arm64
             artifact: |
               apps/desktop/release/*/MILUTTI-*-arm64.dmg
-              apps/desktop/release/*/MILUTTI-*-arm64.zip
+              apps/desktop/release/*/MILUTTI-*-arm64-mac.zip
             ciArtifact: |
               apps/desktop/release/*/MILUTTI-*-arm64.dmg
-              apps/desktop/release/*/MILUTTI-*-arm64.zip
+              apps/desktop/release/*/MILUTTI-*-arm64-mac.zip
               apps/desktop/release/*/latest-mac.yml
             macArch: arm64
           - name: Linux x64
