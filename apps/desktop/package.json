@@ -91,11 +91,17 @@
       "target": [
         {
           "target": "dmg"
+        },
+        {
+          "target": "zip"
         }
       ],
       "identity": null
     },
     "dmg": {
+      "artifactName": "MILUTTI-${version}-${arch}.${ext}"
+    },
+    "zip": {
       "artifactName": "MILUTTI-${version}-${arch}.${ext}"
     },
     "linux": {

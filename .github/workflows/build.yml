@@ -32,17 +32,23 @@ jobs:
           - name: macOS Intel x64
             os: macos-15-intel
             script: dist:mac:x64
-            artifact: apps/desktop/release/*/MILUTTI-*-x64.dmg
+            artifact: |
+              apps/desktop/release/*/MILUTTI-*-x64.dmg
+              apps/desktop/release/*/MILUTTI-*-x64.zip
             ciArtifact: |
               apps/desktop/release/*/MILUTTI-*-x64.dmg
+              apps/desktop/release/*/MILUTTI-*-x64.zip
               apps/desktop/release/*/latest-mac.yml
             macArch: x64
           - name: macOS Apple Silicon arm64
             os: macos-latest
             script: dist:mac:arm64
-            artifact: apps/desktop/release/*/MILUTTI-*-arm64.dmg
+            artifact: |
+              apps/desktop/release/*/MILUTTI-*-arm64.dmg
+              apps/desktop/release/*/MILUTTI-*-arm64.zip
             ciArtifact: |
               apps/desktop/release/*/MILUTTI-*-arm64.dmg
+              apps/desktop/release/*/MILUTTI-*-arm64.zip
               apps/desktop/release/*/latest-mac.yml
             macArch: arm64
           - name: Linux x64
@@ -88,8 +94,9 @@ jobs:
           const crypto = require('crypto')
           const version = JSON.parse(fs.readFileSync('apps/desktop/package.json', 'utf8')).version
           const dir = path.join('apps', 'desktop', 'release', version)
-          const file = fs.readdirSync(dir).find((f) => f.endsWith('.dmg'))
-          if (!file) throw new Error('DMG не найден')
+          // electron-updater на macOS качает ZIP с .app внутри, а не dmg.
+          const file = fs.readdirSync(dir).find((f) => f.endsWith('.zip'))
+          if (!file) throw new Error('ZIP не найден')
           const data = fs.readFileSync(path.join(dir, file))
           const sha512 = crypto.createHash('sha512').update(data).digest('base64')
           const out = `version: ${version}\nfiles:\n  - url: ${file}\n    sha512: ${sha512}\n    size: ${data.length}\n    arch: ${process.env.MAC_ARCH}\npath: ${file}\nsha512: ${sha512}\nreleaseDate: '${new Date().toISOString()}'\n`
