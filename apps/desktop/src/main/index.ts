@@ -13,7 +13,9 @@ import {
   FALLBACK_CHAIN,
   PROVIDER_INFO,
   buildFallbackChain,
+  adminFallbackChain,
   defaultModelForProvider,
+  isFreeModel,
   type AppSettings,
   type AutomationMode,
   type BillingMode,
@@ -503,6 +505,11 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
     })
   }
   push(s.provider, s.apiKey || s.apiKeys[s.provider] || '')
+  // Суперадмин на бесплатной модели: платный слой должен быть зарегистрирован
+  // заранее, иначе последний шаг цепочки не сможет ответить без перезапуска.
+  if (s.vipMode && isSuperAdminActive() && s.provider === 'opencode' && isFreeModel('opencode', s.model)) {
+    push('proxyapi', s.apiKeys.proxyapi ?? '')
+  }
   for (const id of FALLBACK_CHAIN) {
     push(id, s.apiKeys[id] ?? '')
   }
@@ -538,6 +545,11 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
 }
 
 function applyFallbackChain(s: AppSettings): void {
+  // Суперадмин в PRO: три бесплатные модели с 1M контекста, затем платный слой.
+  if (s.vipMode && isSuperAdminActive() && s.provider === 'opencode' && isFreeModel('opencode', s.model)) {
+    engine.setFallbackChain(adminFallbackChain(), true)
+    return
+  }
   // В PRO все провайдеры заданы вручную — авто-цепочка не нужна.
   if (s.vipMode) {
     engine.setFallbackChain([], false)

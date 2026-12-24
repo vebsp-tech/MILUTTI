@@ -460,6 +460,38 @@ function isRetryableProviderError(raw: string): boolean {
   return isRateLimitError(raw) || isProviderAuthError(raw) || isNetworkError(raw)
 }
 
+/** Короткая причина отказа — показываем пользователю при переключении моделей. */
+function failureReason(raw: string): string {
+  const lower = raw.toLowerCase()
+  if (lower.includes('429') || lower.includes('rate limit') || lower.includes('rate_limit_exceeded') ||
+      lower.includes('tokens per minute') || lower.includes('itpm')) {
+    return 'превышен лимит запросов или токенов'
+  }
+  if (lower.includes('quota') || lower.includes('insufficient') ||
+      lower.includes('billing') || lower.includes('payment')) {
+    return 'исчерпана квота или баланс'
+  }
+  if (lower.includes('region') || lower.includes('country') || lower.includes('geo')) {
+    return 'модель недоступна в твоём регионе'
+  }
+  if (lower.includes('model unavailable') || lower.includes('no route') || lower.includes('not found') ||
+      lower.includes('404') || lower.includes('decommissioned') || lower.includes('does not exist')) {
+    return 'модель недоступна у провайдера'
+  }
+  if (lower.includes('401') || lower.includes('403') || lower.includes('unauthorized') ||
+      lower.includes('forbidden') || lower.includes('api key')) {
+    return 'отказ в доступе или неверный ключ'
+  }
+  if (lower.includes('timeout') || lower.includes('econn') || lower.includes('enotfound') ||
+      lower.includes('fetch failed') || lower.includes('network')) {
+    return 'сетевая ошибка или таймаут'
+  }
+  if (lower.includes('503') || lower.includes('overloaded') || lower.includes('service unavailable')) {
+    return 'сервис провайдера перегружен'
+  }
+  return 'провайдер отклонил запрос'
+}
+
 function friendlyError(raw: string): string {
   const lower = raw.toLowerCase()
   // Прерывание генерации пользователем — нормальное действие, не ошибка провайдера.
@@ -1034,35 +1066,37 @@ export class OpencodeEngine implements EngineLike {
       throw new Error(rawError)
     }
     let pos = Math.min(
-      this.fallbackCursorBySession.get(sessionId) ?? 0,
+      this.fallbackCursorBySession.get(sessionId) ?? -1,
       this.fallbackChain.length - 1
     )
+    let current: string | null = null
     try {
-      const m = await this.getSessionModel(sessionId)
-      const ref = m ? parseModelRef(m) : undefined
-      if (ref) {
-        const byProvider = this.fallbackChain.findIndex(
-          (cm) => parseModelRef(cm)?.providerID === ref.providerID
-        )
-        if (byProvider >= 0) pos = byProvider
+      current = await this.getSessionModel(sessionId)
+      if (current) {
+        // Ищем точную модель: несколько моделей цепочки могут быть одного
+        // провайдера, поэтому совпадение по providerID перескакивало бы шаги.
+        const exact = this.fallbackChain.findIndex((cm) => cm === current)
+        pos = exact
       }
     } catch {
       /* сохраняем курсор сессии */
     }
+    const reason = failureReason(rawError)
     const attempts = (this.fallbackAttempts.get(sessionId) ?? 0) + 1
-    if (attempts > this.fallbackChain.length) {
+    const nextPos = pos + 1
+    if (attempts > this.fallbackChain.length || nextPos >= this.fallbackChain.length) {
       this.fallbackAttempts.delete(sessionId)
       this.emit({
         type: 'fallback-exhausted',
         sessionId,
         error:
-          'Все бесплатные провайдеры в цепочке недоступны — повторите запрос позже или переключитесь на «Платно» в шапке чата.',
+          'Все модели цепочки недоступны, включая платный слой. Повтори запрос позже или проверь ключ ProxyAPI в настройках.',
+        reason,
       })
       return
     }
     this.fallbackAttempts.set(sessionId, attempts)
-    const fromModel = this.fallbackChain[pos] ?? this.fallbackChain[0]
-    const nextPos = (pos + 1) % this.fallbackChain.length
+    const fromModel = current ?? this.fallbackChain[pos] ?? this.fallbackChain[0]
     const toModel = this.fallbackChain[nextPos]
     this.fallbackCursorBySession.set(sessionId, nextPos)
     await this.serverBroadcastModel(sessionId, toModel)
@@ -1071,6 +1105,7 @@ export class OpencodeEngine implements EngineLike {
       sessionId,
       from: fromModel,
       to: toModel,
+      reason,
     })
     await new Promise((r) => setTimeout(r, 1500))
     const last = this.lastPromptBySession.get(sessionId)

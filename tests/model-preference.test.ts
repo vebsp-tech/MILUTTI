@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   PROVIDER_INFO,
+  adminFallbackChain,
   defaultModelForProvider,
   isFreeModel,
   isPreferredModel,
@@ -39,6 +40,16 @@ describe('приоритетные модели', () => {
   it('подсвечивает бесплатные модели OpenRouter', () => {
     expect(isPreferredModel('openrouter', 'openrouter/nvidia/nemotron-3.5-lightning:free')).toBe(true)
     expect(isPreferredModel('openrouter', 'openrouter/anthropic/claude-sonnet-4.5')).toBe(false)
+  })
+
+  it('цепочка суперадмина: три бесплатные 1M-модели, затем платный слой', () => {
+    expect(adminFallbackChain()).toEqual([
+      'opencode/hy4-flash-free',
+      'opencode/nemotron-3.5-super-vl-free',
+      'opencode/muse-ember-1.1-free',
+      'proxyapi/tencent/hy4-flash'
+    ])
+    expect(adminFallbackChain().slice(0, 3).every((m) => isFreeModel('opencode', m))).toBe(true)
   })
 
   it('ставит подсвеченные модели первыми без потери остальных', () => {

@@ -486,8 +486,8 @@ export type SessionEvent =
   | { type: 'status'; sessionId: string; busy: boolean }
   | { type: 'title'; sessionId: string; title: string }
   | { type: 'model'; sessionId: string; model: string }
-  | { type: 'fallback'; sessionId: string; from: string; to: string }
-  | { type: 'fallback-exhausted'; sessionId: string; error: string }
+  | { type: 'fallback'; sessionId: string; from: string; to: string; reason?: string }
+  | { type: 'fallback-exhausted'; sessionId: string; error: string; reason?: string }
   | { type: 'error'; sessionId: string; error: string }
   /** Промежуточные размышления модели. text — полный накопленный текст. */
   | { type: 'reasoning'; sessionId: string; text: string }
@@ -797,6 +797,24 @@ export function sortPreferredModels(provider: ProviderId, models: string[]): str
 }
 
 export const FALLBACK_CHAIN: ProviderId[] = ['groq', 'cerebras', 'github-copilot', 'openrouter', 'google']
+
+/**
+ * Суперадмин в PRO: бесплатные модели с контекстом 1M. При отказе переходим
+ * по цепочке и только после всех трёх — на платный слой.
+ */
+export const FREE_1M_FALLBACK_CHAIN: string[] = [
+  'opencode/hy4-flash-free',
+  'opencode/nemotron-3.5-super-vl-free',
+  'opencode/muse-ember-1.1-free'
+]
+
+/** Последний шаг цепочки суперадмина: платный слой через Milutti. */
+export const PAID_FALLBACK_MODEL = 'proxyapi/tencent/hy4-flash'
+
+/** Полная цепочка суперадмина: три бесплатные модели, затем платная. */
+export function adminFallbackChain(): string[] {
+  return [...FREE_1M_FALLBACK_CHAIN, PAID_FALLBACK_MODEL]
+}
 
 export function buildFallbackChain(available: Partial<Record<ProviderId, string>>): string[] {
   const chain: string[] = []

@@ -1,5 +1,5 @@
 import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   DEFAULT_SETTINGS,
   PROVIDER_INFO,
@@ -48,6 +48,12 @@ export function SettingsView({
   const meta = PROVIDER_INFO[draft.provider]
   const [models, setModels] = useState<string[]>([])
   const [modelsError, setModelsError] = useState('')
+  // Список моделей принадлежит конкретному провайдеру: при смене провайдера
+  // старый каталог показывать нельзя (иначе счётчик врёт, как с 887 моделями).
+  useEffect(() => {
+    setModels([])
+    setModelsError('')
+  }, [draft.provider])
   const vip = draft.vipMode
   /** Провайдеры, ключи и прокси настраиваются только в PRO-режиме. */
   const pro = vip && isSuperAdmin

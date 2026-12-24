@@ -927,10 +927,13 @@ function App(): React.ReactElement {
             ? prev
             : { ...prev, [event.sessionId]: event.to }
         )
+        const toPaid = modelProvider(event.to) === 'proxyapi'
         appendSystemNotice(
           setChat,
           'fb',
-          `Провайдер недоступен — переключаюсь на ${modelShortLabel(event.to)} (${event.to}).`
+          `${event.reason ? `Причина: ${event.reason}. ` : ''}${toPaid
+            ? 'Бесплатные модели не ответили — переключаюсь на платный слой'
+            : 'Модель не ответила — переключаюсь'} на ${modelShortLabel(event.to)} (${event.to}).`
         )
       } else if (event.type === 'fallback-exhausted') {
         const failedSid = event.sessionId
@@ -949,7 +952,11 @@ function App(): React.ReactElement {
         setSessionAnswered((prev) =>
           prev[event.sessionId] === true ? prev : { ...prev, [event.sessionId]: true }
         )
-        appendSystemNotice(setChat, 'fbex', event.error)
+        appendSystemNotice(
+          setChat,
+          'fbex',
+          `${event.error}${event.reason ? ` Причина: ${event.reason}.` : ''}`
+        )
       } else if (event.type === 'error') {
         const failedSid = event.sessionId
         clearReplyTarget(failedSid)
