@@ -101,9 +101,6 @@
     "dmg": {
       "artifactName": "MILUTTI-${version}-${arch}.${ext}"
     },
-    "zip": {
-      "artifactName": "MILUTTI-${version}-${arch}.${ext}"
-    },
     "linux": {
       "icon": "resources/icon-512.png",
       "category": "Utility",
