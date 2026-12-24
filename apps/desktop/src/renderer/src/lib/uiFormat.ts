@@ -12,6 +12,26 @@ export function isFreeModel(model: string): boolean {
   return model.endsWith(':free')
 }
 
+/**
+ * Семейство ОС в рендерере: process.platform тут недоступен, поэтому
+ * опираемся на userAgent (в Electron он содержит Mac / Windows / Linux).
+ */
+export function osFamily(): 'mac' | 'windows' | 'linux' {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  if (/Mac|iPhone|iPad/i.test(ua)) return 'mac'
+  if (/Windows/i.test(ua)) return 'windows'
+  return 'linux'
+}
+
+/** Подпись чекбокса автозапуска в соответствии с текущей ОС. */
+export function startupLabel(): string {
+  switch (osFamily()) {
+    case 'mac': return 'Запускать при входе в macOS'
+    case 'windows': return 'Запускать при включении Windows'
+    default: return 'Запускать при входе в систему'
+  }
+}
+
 /** Форматирует остаток баланса в рублях. */
 export function formatBalance(value: number): string {
   return `${value.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`

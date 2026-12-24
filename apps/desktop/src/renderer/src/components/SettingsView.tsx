@@ -11,6 +11,7 @@ import {
 } from '@milutti/shared'
 import { IconBack } from './Icons'
 import type { Palette } from '../lib/theme'
+import { startupLabel } from '../lib/uiFormat'
 
 export function SettingsView({
   c,
@@ -456,7 +457,7 @@ export function SettingsView({
                 style={{ width: 16, height: 16, accentColor: c.accent, cursor: 'pointer' }}
               />
               <span style={{ fontSize: 13 }}>
-                Запускать при включении Windows
+                {startupLabel()}
               </span>
             </label>
             <span style={{ fontSize: 12, color: c.textSecondary }}>
