@@ -6,6 +6,7 @@ import {
   type AccountStatus,
   type IpcApi,
   type MediaVideoTask,
+  type SessionAttachment,
   type VideoQuality
 } from '@milutti/shared'
 import type { Palette } from '../lib/theme'
@@ -15,6 +16,7 @@ import {
   bannerImageSize
 } from '../lib/bannerCommands'
 import { IconBack } from './Icons'
+import { normalizeMediaUri } from '../lib/mediaUri'
 
 interface Props {
   api: IpcApi
@@ -22,6 +24,8 @@ interface Props {
   projectPath?: string
   onLogin: () => void
   onBack: () => void
+  /** Готовый результат генерации уходит в ленту чата как вложение. */
+  onResult?: (attachments: SessionAttachment[], caption: string) => void
 }
 
 type Tab = 'image' | 'video' | 'banner'
@@ -41,7 +45,7 @@ const IMAGE_SIZE_OPTIONS = [
 ]
 
 /** Генерация картинок и видео через платный шлюз MILUTTI. */
-export function MediaView({ api, palette: c, projectPath, onLogin, onBack }: Props): ReactElement {
+export function MediaView({ api, palette: c, projectPath, onLogin, onBack, onResult }: Props): ReactElement {
   const [account, setAccount] = useState<AccountStatus>({ state: 'signed-out' })
   const [tab, setTab] = useState<Tab>('image')
   const [imageModel, setImageModel] = useState(IMAGE_MODELS[0]?.id ?? '')
@@ -207,9 +211,11 @@ export function MediaView({ api, palette: c, projectPath, onLogin, onBack }: Pro
       })
       if (!result.ok) setError(result.error ?? 'Не удалось создать изображение')
       else {
-        const uris = result.images ?? []
+        // CSP запрещает удалённые img-src: даже если провайдер вернул ссылку,
+        // превращаем её в data URL до показа и сохранения.
+        const uris = await Promise.all((result.images ?? []).map((u) => normalizeMediaUri(u, api)))
         setImages(uris)
-        const savedNames = await Promise.all(uris.map(async (uri, i) => {
+        const savedItems = await Promise.all(uris.map(async (uri, i) => {
           try {
             const saved = await api.mediaSave({
               dataUrl: uri,
@@ -221,7 +227,20 @@ export function MediaView({ api, palette: c, projectPath, onLogin, onBack }: Pro
             return null
           }
         }))
-        setImageFiles(savedNames.filter((n): n is string => Boolean(n)))
+        setImageFiles(savedItems.filter((n): n is string => Boolean(n)))
+        // Результат сразу же появляется в ленте чата, а не только
+        // на этом экране: иначе после «Вернуться в чат» картинка пропадает.
+        const attachments: SessionAttachment[] = uris.map((uri, i) => {
+          const path = savedItems[i] ?? undefined
+          return {
+            uri,
+            name: `картинка ${i + 1}.png`,
+            ...(path ? { path } : {})
+          }
+        })
+        if (attachments.length > 0) {
+          onResult?.(attachments, `Готово — создано изображений: ${attachments.length}.`)
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -326,6 +345,15 @@ export function MediaView({ api, palette: c, projectPath, onLogin, onBack }: Pro
         projectPath
       }).catch(() => null)
       setBannerResultFile(saved?.ok ? (saved.path ?? null) : null)
+      const path = saved?.ok ? (saved.path ?? undefined) : undefined
+      onResult?.(
+        [{
+          uri: result.dataUrl,
+          name: `баннер-${bannerSize}.png`,
+          ...(path ? { path } : {})
+        }],
+        `Готово — баннер ${bannerSize} сохранён в чат.`
+      )
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -582,7 +610,12 @@ export function MediaView({ api, palette: c, projectPath, onLogin, onBack }: Pro
 
             {bannerResult && (
               <div style={{ marginTop: 22 }}>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>Готовый баннер</div>
+                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>
+                  Готовый баннер
+                  <span style={{ marginLeft: 10, fontSize: 11, fontWeight: 400, color: c.textSecondary }}>
+                    Добавлен в ленту чата · <button onClick={onBack} style={{ border: 'none', background: 'transparent', color: c.accent, cursor: 'pointer', fontSize: 11, fontFamily: 'inherit', padding: 0 }}>открыть</button>
+                  </span>
+                </div>
                 <div style={{ border: `1px solid ${c.border}`, borderRadius: 10, padding: 8, background: c.sidebarBg }}>
                   <img src={bannerResult} alt="Баннер" style={{ width: '100%', borderRadius: 6, display: 'block' }} />
                   <div style={{ marginTop: 8, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
@@ -735,7 +768,12 @@ export function MediaView({ api, palette: c, projectPath, onLogin, onBack }: Pro
 
             {images.length > 0 && (
               <div style={{ marginTop: 22 }}>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>Результат</div>
+                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>
+                  Результат
+                  <span style={{ marginLeft: 10, fontSize: 11, fontWeight: 400, color: c.textSecondary }}>
+                    Добавлен в ленту чата · <button onClick={onBack} style={{ border: 'none', background: 'transparent', color: c.accent, cursor: 'pointer', fontSize: 11, fontFamily: 'inherit', padding: 0 }}>открыть</button>
+                  </span>
+                </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12 }}>
                   {images.map((src, i) => (
                     <div key={i} style={{ border: `1px solid ${c.border}`, borderRadius: 10, padding: 8, background: c.sidebarBg }}>

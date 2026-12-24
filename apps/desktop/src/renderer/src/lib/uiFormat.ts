@@ -74,9 +74,32 @@ export function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
 }
 
-export function attachmentMime(uri: string): string {
-  const m = /^data:([^;,]*)/.exec(uri)
-  return m ? m[1] : ''
+const MIME_BY_EXT: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  avif: 'image/avif',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime'
+}
+
+/**
+ * MIME вложения. data: URL разбираем как раньше; для http(s), file://, blob:
+ * и голых путей смотрим расширение имени файла или самого URI — иначе
+ * картинка с обычной ссылкой рендерилась серой плашкой «ФАЙЛ».
+ */
+export function attachmentMime(uri: string, name?: string): string {
+  const data = /^data:([^;,]*)/.exec(uri)
+  if (data?.[1]) return data[1].toLowerCase()
+  const cleanUri = uri.split(/[?#]/)[0] ?? uri
+  const hint = name && /\.[a-z0-9]{1,6}$/i.test(name) ? name : cleanUri
+  const ext = /\.([a-z0-9]{1,6})$/i.exec(hint)?.[1]?.toLowerCase()
+  return ext ? (MIME_BY_EXT[ext] ?? '') : ''
 }
 
 export function isImageMime(mime: string): boolean {

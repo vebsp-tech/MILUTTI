@@ -3,12 +3,13 @@ import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/pr
 import { existsSync } from 'fs'
 import { basename, join } from 'path'
 import { tmpdir } from 'os'
-import { spawn, execFile, type ChildProcess } from 'child_process'
+import { spawn, execFile, execFileSync, type ChildProcess } from 'child_process'
 import { promisify } from 'util'
 import net from 'net'
 import {
   IPC,
   DEFAULT_SETTINGS,
+  FONT_OPTIONS,
   FALLBACK_CHAIN,
   PROVIDER_INFO,
   buildFallbackChain,
@@ -28,6 +29,9 @@ import {
   type MediaSaveRequest,
   type MediaSaveResult,
   type MediaLoadRequest,
+  type MediaFetchRequest,
+  type MediaFetchResult,
+  type FileLoadRequest,
   type BannerConfig,
   type BannerPlaceProductRequest,
   type BannerInpaintRequest,
@@ -269,10 +273,20 @@ function mediaFile(path: string, projectPath?: string): string {
 
 function mediaMime(path: string): string {
   const ext = path.split('.').pop()?.toLowerCase()
-  if (ext === 'png') return 'image/png'
-  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
-  if (ext === 'webp') return 'image/webp'
+  const imageTypes: Record<string, string> = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    bmp: 'image/bmp',
+    svg: 'image/svg+xml',
+    avif: 'image/avif'
+  }
+  if (ext && imageTypes[ext]) return imageTypes[ext]
   if (ext === 'mp4') return 'video/mp4'
+  if (ext === 'webm') return 'video/webm'
+  if (ext === 'mov') return 'video/quicktime'
   return 'application/octet-stream'
 }
 
@@ -309,7 +323,7 @@ function normalizeAccentColor(value: unknown): string {
   return DEFAULT_SETTINGS.accentColor
 }
 
-/** VIP-режим доступен только владельцу — по маркеру суперадмина. */
+/** PRO-режим доступен только владельцу — по маркеру суперадмина. */
 function isSuperAdminActive(): boolean {
   return (
     process.env.MILUTTI_SUPER_ADMIN === '1' ||
@@ -323,19 +337,9 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
   // Даже если кто-то вручную написал vipMode в settings.json — без маркера
   // суперадмина он игнорируется, биллинг Milutti остаётся включённым.
   const vipMode = raw?.vipMode === true && isSuperAdminActive()
-  const rawMode = (raw as { mode?: string } | undefined)?.mode
-  let billing: BillingMode
-  if (raw?.billing === 'paid' || raw?.billing === 'free') {
-    billing = raw.billing
-  } else if (rawMode === 'advanced') {
-    billing = 'paid'
-  } else if (rawMode === 'standard') {
-    billing = 'free'
-  } else if (rawMode === 'auto') {
-    billing = parsedProvider === 'proxyapi' ? 'paid' : 'free'
-  } else {
-    billing = DEFAULT_SETTINGS.billing
-  }
+  // Бесплатного режима больше нет: даже старые настройки с billing:'free'
+  // и legacy-полем mode принудительно переводятся на Milutti.
+  const billing: BillingMode = 'paid'
   // Ручного выбора моделей больше нет: бесплатные модели переключаются сами.
   const automation: AutomationMode = 'auto'
   // Платный режим работает только на hy4-flash через ProxyAPI, выбор модели недоступен.
@@ -361,9 +365,20 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
       : typeof raw?.model === 'string' && raw.model.trim()
         ? raw.model.trim()
         : meta.models[0] ?? DEFAULT_SETTINGS.model
-  const proxyUrl = typeof raw?.proxyUrl === 'string' ? raw.proxyUrl.trim() : ''
+  // Прокси — только PRO-режим; в обычном трафик идёт напрямую через Milutti.
+  const proxyUrl = vipMode && typeof raw?.proxyUrl === 'string' ? raw.proxyUrl.trim() : ''
   const launchOnStartup = raw?.launchOnStartup === true
   const accentColor = normalizeAccentColor(raw?.accentColor)
+  // Шрифт сохраняем как есть: список системных гарнитур зависит от компьютера,
+  // и жёсткий whitelist откатывал бы любой нестандартный шрифт к дефолту.
+  const fontFamily =
+    typeof raw?.fontFamily === 'string' && raw.fontFamily.trim()
+      ? raw.fontFamily.trim()
+      : DEFAULT_SETTINGS.fontFamily
+  const fontSize =
+    typeof raw?.fontSize === 'number' && raw.fontSize >= 11 && raw.fontSize <= 22
+      ? Math.round(raw.fontSize)
+      : DEFAULT_SETTINGS.fontSize
   const activeKey = storedKeys[provider] ?? ''
   const needKey = meta.envKey !== ''
   if (needKey && !activeKey) {
@@ -376,11 +391,13 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
       automation,
       launchOnStartup,
       accentColor,
+      fontFamily,
+      fontSize,
       apiKeys: storedKeys,
       vipMode
     }
   }
-  return { provider, apiKey: activeKey, model, proxyUrl, billing, automation, launchOnStartup, accentColor, apiKeys: storedKeys, vipMode }
+  return { provider, apiKey: activeKey, model, proxyUrl, billing, automation, launchOnStartup, accentColor, fontFamily, fontSize, apiKeys: storedKeys, vipMode }
 }
 
 function applyLaunchOnStartup(enabled: boolean): void {
@@ -477,7 +494,7 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
       npm: info.npm,
       envKey: info.envKey,
       baseURL: info.baseURL,
-      // В VIP владелец может выбрать любую модель каталога — регистрируем её,
+      // В PRO владелец может выбрать любую модель каталога — регистрируем её,
       // иначе движок не знает об identifier'е вне встроенного whitelist.
       models: s.vipMode && id === s.provider && s.model
         ? [...new Set([...info.models, s.model])]
@@ -491,7 +508,7 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
   if (providers.length === 0 && meta.envKey && process.env[meta.envKey]) {
     push(s.provider, process.env[meta.envKey] as string)
   }
-  // VIP: работаем напрямую со своими ключами, аккаунт Milutti не подменяем.
+  // PRO: работаем напрямую со своими ключами, аккаунт Milutti не подменяем.
   if (accountToken && s.billing === 'paid' && !s.vipMode) {
     const index = providers.findIndex((item) => item.id === 'proxyapi')
     if (index >= 0) {
@@ -516,7 +533,7 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
 }
 
 function applyFallbackChain(s: AppSettings): void {
-  // В VIP все провайдеры заданы вручную — авто-цепочка не нужна.
+  // В PRO все провайдеры заданы вручную — авто-цепочка не нужна.
   if (s.vipMode) {
     engine.setFallbackChain([], false)
     return
@@ -875,7 +892,7 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle(IPC.ModelList, () => engine.listModels())
 
-  // VIP: загружаем полный список моделей провайдера напрямую.
+  // PRO: загружаем полный список моделей провайдера напрямую.
   const MODEL_LIST_URL: Partial<Record<ProviderId, string>> = {
     proxyapi: 'https://api.proxyapi.ru/v1/models',
     openrouter: 'https://openrouter.ai/api/v1/models',
@@ -908,12 +925,19 @@ app.whenReady().then(async () => {
 
   ipcMain.handle(IPC.BalanceGet, async () => {
     const settings = await loadSettings()
-    // VIP: баланс реального аккаунта ProxyAPI по своему ключу, без Милутти.
+    // Прямой баланс ProxyAPI видят: PRO-режим, суперадмин и пользователи без
+    // аккаунта Milutti. Остальные видят баланс шлюза Milutti (с наценкой).
     const vipKey = (settings.apiKeys.proxyapi ?? '').trim()
-    const key = settings.vipMode ? vipKey : (accountToken || vipKey)
-    if (!key) return { ok: false, error: settings.vipMode ? 'Укажите ключ ProxyAPI в настройках' : 'Войди в аккаунт Milutti' }
+    const superAdmin = isSuperAdminActive()
+    const direct = settings.vipMode || superAdmin || !accountToken
+    const key = direct ? vipKey : (accountToken || vipKey)
+    if (!key) return {
+      ok: false,
+      error: direct
+        ? 'Укажите ключ ProxyAPI в настройках PRO'
+        : 'Войди в аккаунт Milutti'
+    }
     try {
-      const direct = settings.vipMode || !accountToken
       const url = direct
         ? 'https://api.proxyapi.ru/proxyapi/balance'
         : `${GATEWAY_API_ROOT}/billing/balance`
@@ -996,7 +1020,7 @@ app.whenReady().then(async () => {
         )
         const data = (await res.json().catch(() => null)) as MediaImageResult | null
         if (!res.ok) return { ok: false, error: data?.error ?? `HTTP ${res.status}` }
-        // VIP: провайдер отдаёт b64_json, а не data: URL — приводим к тому же виду.
+        // PRO: провайдер отдаёт b64_json, а не data: URL — приводим к тому же виду.
         if (vip) {
           const raw = data as unknown as { data?: Array<{ b64_json?: string; url?: string }> }
           const images = (raw.data ?? [])
@@ -1103,6 +1127,85 @@ app.whenReady().then(async () => {
     return `data:${mediaMime(req.path)};base64,${buffer.toString('base64')}`
   })
 
+  /**
+   * Все гарнитуры, установленные в системе. На Windows читаем реестр —
+   * PowerShell/.NET не нужны, работает и в упакованном приложении.
+   */
+  ipcMain.handle(IPC.FontList, async (): Promise<string[]> => {
+    if (process.platform !== 'win32') return FONT_OPTIONS.map((f) => f.value)
+    const names = new Set<string>()
+    // И системные (HKLM), и установленные пользователем (HKCU) гарнитуры.
+    for (const root of ['HKLM', 'HKCU']) {
+      let out = ''
+      try {
+        out = execFileSync(
+          'reg',
+          ['query', `${root}\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts`],
+          { encoding: 'utf8', timeout: 8000 }
+        )
+      } catch {
+        continue
+      }
+      for (const line of out.split(/\r?\n/)) {
+        const match = /^\s*([^=]+?)\s+REG_SZ\s+(.+)$/.exec(line)
+        if (!match) continue
+        let name = (match[1] ?? '').replace(/\s*\((TrueType|OpenType|All res|.*?)\)\s*$/i, '').trim()
+        // Снимаем стили («Bold Italic», «Light»…) до устойчивого результата.
+        let prev = ''
+        while (name !== prev) {
+          prev = name
+          name = name.replace(/\s+(Bold|Italic|Regular|Light|Medium|Semibold|Black|Book|Heavy|Thin|Narrow|Demibold)$/i, '').trim()
+        }
+        if (name) names.add(name)
+      }
+    }
+    const list = [...names].sort((a, b) => a.localeCompare(b, 'ru'))
+    return list.length > 0 ? list : FONT_OPTIONS.map((f) => f.value)
+  })
+
+  ipcMain.handle(IPC.FileLoad, async (_e, req: FileLoadRequest): Promise<MediaFetchResult> => {
+    const file = req?.path?.trim() ?? ''
+    if (!file) return { ok: false, error: 'Путь не указан' }
+    try {
+      const buffer = await readFile(file)
+      if (buffer.length > 25 * 1024 * 1024) {
+        return { ok: false, error: 'Файл слишком большой' }
+      }
+      const mime = mediaMime(file)
+      if (!mime.startsWith('image/') && !mime.startsWith('video/')) {
+        return { ok: false, error: 'Это не картинка и не видео' }
+      }
+      return { ok: true, dataUrl: `data:${mime};base64,${buffer.toString('base64')}` }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  /**
+   * Рендерер по CSP не может грузить http(s)-картинки (img-src 'self' data: blob:),
+   * поэтому ссылки скачиваются здесь и возвращаются data URL — так они
+   * гарантированно показываются в ленте и сохраняются на диск.
+   */
+  ipcMain.handle(IPC.MediaFetch, async (_e, req: MediaFetchRequest): Promise<MediaFetchResult> => {
+    const url = req?.url?.trim() ?? ''
+    if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'Некорректная ссылка' }
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(20000) })
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
+      const mime = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+      if (!mime.startsWith('image/') && !mime.startsWith('video/')) {
+        return { ok: false, error: 'Ссылка не на картинку или видео' }
+      }
+      const buffer = Buffer.from(await res.arrayBuffer())
+      if (buffer.length > 25 * 1024 * 1024) {
+        return { ok: false, error: 'Файл слишком большой' }
+      }
+      return { ok: true, dataUrl: `data:${mime};base64,${buffer.toString('base64')}` }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
   // Сборка баннера: текст верстается кодом поверх фона от AI. Пересборка
   // с другими текстами не требует повторной генерации и не списывает деньги.
   ipcMain.handle(IPC.BannerCompose, async (_e, req: BannerConfig): Promise<BannerResult> => {
@@ -1130,6 +1233,11 @@ app.whenReady().then(async () => {
           output: outPath,
           size: req.size,
           text: req.text,
+          renderText: req.renderText,
+          promo: req.promo,
+          logo: req.logo,
+          font: req.font,
+          legalFont: req.legalFont,
           legal: req.legal,
           gold: req.gold,
           layout: req.layout
@@ -1266,7 +1374,7 @@ app.whenReady().then(async () => {
   /**
    * Inpainting: модель перерисовывает ткань вокруг товара, исходные пиксели
    * товара вклеиваются поверх. В массовой сборке вызов идёт через шлюз
-   * (списание с баланса), в VIP — напрямую по ключу ProxyAPI.
+   * (списание с баланса), в PRO — напрямую по ключу ProxyAPI.
    */
   ipcMain.handle(IPC.BannerInpaint, async (_e, req: BannerInpaintRequest): Promise<BannerResult> => {
     const decode = (value: string): Buffer | null => {

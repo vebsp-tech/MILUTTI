@@ -135,7 +135,7 @@ export function AttachmentStrip({
   return (
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
       {attachments.map((a, i) => {
-        const mime = attachmentMime(a.uri)
+        const mime = attachmentMime(a.uri, a.name)
         if (mime.startsWith('video/')) {
           return (
             <div

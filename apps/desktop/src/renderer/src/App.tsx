@@ -2,15 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import {
   IPC_API_KEY,
   DEFAULT_SETTINGS,
-  FALLBACK_CHAIN,
-  BILLING_INFO,
+  FONT_OPTIONS,
   PROVIDER_INFO,
   BANNER_INTEGRATE_MODEL,
   BANNER_INTEGRATE_QUALITIES,
   defaultModelForProvider,
   parseBannerSize,
   assessComplexity,
-  buildFallbackChain,
   type AppSettings,
   type BalanceResult,
   type BillingMode,
@@ -96,6 +94,7 @@ import {
   modelShortLabel,
   parseRawToolJson
 } from './lib/uiFormat'
+import { isRemoteUri, normalizeMediaUri } from './lib/mediaUri'
 import { playAnswerSound, primeSound } from './lib/sound'
 import {
   recallActiveProject,
@@ -203,6 +202,8 @@ function App(): React.ReactElement {
   const addressFocusedRef = useRef(false)
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>(DEFAULT_SETTINGS)
+  /** Гарнитуры, реально установленные на этом компьютере. */
+  const [fontOptions, setFontOptions] = useState<Array<{ value: string; label: string }>>(FONT_OPTIONS)
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [settingsBusy, setSettingsBusy] = useState(false)
   const [settingsNotice, setSettingsNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
@@ -210,7 +211,6 @@ function App(): React.ReactElement {
   const [dynamicModels, setDynamicModels] = useState<ModelInfo[]>([])
   const [billing, setBilling] = useState<BillingMode>(DEFAULT_SETTINGS.billing)
   const [pendingQueue, setPendingQueue] = useState<PendingItem[]>([])
-  const [toggleSwitching, setToggleSwitching] = useState(false)
   const [update, setUpdate] = useState<UpdateStatus>({ state: 'idle' })
   const [updateDismissed, setUpdateDismissed] = useState(false)
   const [now, setNow] = useState(() => Date.now())
@@ -235,7 +235,7 @@ function App(): React.ReactElement {
   activeIdRef.current = activeId
   const activeProjectPathRef = useRef<string | undefined>(undefined)
   activeProjectPathRef.current = activeProject?.path
-  const inlineHandledRef = useRef<Set<string>>(new Set())
+  const remoteMediaRef = useRef<Set<string>>(new Set())
   // Захватываем проект до запуска эффектов: эффект сохранения ещё не успел
   // перезаписать сохранённое значение при монтировании.
   const initialProjectIdRef = useRef<string | null>(recallActiveProject())
@@ -356,6 +356,23 @@ function App(): React.ReactElement {
       void api.updateCheck().catch(() => {})
     }, 3000)
     return () => clearTimeout(timer)
+  }, [])
+
+  // Подгружаем реальный список системных шрифтов — он зависит от компьютера.
+  useEffect(() => {
+    void api.fontList().then((list) => {
+      if (Array.isArray(list) && list.length > 0) {
+        const seen = new Set(FONT_OPTIONS.map((f) => f.label.toLowerCase()))
+        const systemFonts = list
+          .filter((name) => name && !seen.has(name.toLowerCase()))
+          .map((name) => ({
+            label: name,
+            // Имена с пробелами в CSS нужно брать в кавычки.
+            value: /\s/.test(name) ? `"${name.replace(/"/g, '')}"` : name
+          }))
+        setFontOptions([...FONT_OPTIONS, ...systemFonts])
+      }
+    }).catch(() => {})
   }, [])
 
   useEffect(() => {
@@ -693,17 +710,22 @@ function App(): React.ReactElement {
   const resolveInlineFile = (text: string, key: string): void => {
     const match = /\[\[файл:([a-zA-Z0-9_.-]+)\]\]/.exec(text)
     if (!match) return
-    if (inlineHandledRef.current.has(key)) return
-    inlineHandledRef.current.add(key)
+    const marker = match[0]
     const name = match[1] ?? ''
     void api.mediaLoad({ path: name, projectPath: activeProjectPathRef.current }).then((uri) => {
-      setChat((prev) => prev.map((entry) => entry.key === key
-        ? {
-            ...entry,
-            content: entry.content.replace(match[0], '').trim(),
-            attachments: [...(entry.attachments ?? []), { uri, name }]
-          }
-        : entry))
+      setChat((prev) => prev.map((entry) => {
+        if (entry.key !== key || !entry.content.includes(marker)) return entry
+        // message-end пересоздаёт запись с полным текстом: вложение уже может
+        // быть добавлено по дельте — тогда только убираем маркер, без дубля.
+        if ((entry.attachments ?? []).some((a) => a.name === name)) {
+          return { ...entry, content: entry.content.replace(marker, '').trim() }
+        }
+        return {
+          ...entry,
+          content: entry.content.replace(marker, '').trim(),
+          attachments: [...(entry.attachments ?? []), { uri, name }]
+        }
+      }))
     }).catch(() => { /* файл не найден — оставляем текст как есть */ })
   }
 
@@ -759,7 +781,9 @@ function App(): React.ReactElement {
             role: idx >= 0 ? next[idx].role : 'assistant',
             content: event.text,
             ts: event.ts,
-            // message-end пересоздаёт запись — переносим привязку из message-start.
+            // message-end пересоздаёт запись — переносим и привязку, и уже
+            // найденные вложения (иначе маркер [[файл:…]] теряет картинку).
+            attachments: idx >= 0 ? next[idx].attachments : undefined,
             replyToKey: idx >= 0 ? next[idx].replyToKey : replyTo
           }
           if (idx < 0) next.push(entry)
@@ -808,7 +832,11 @@ function App(): React.ReactElement {
           const idx = base.findIndex((e) => e.key === event.messageId)
           if (idx >= 0) {
             const next = [...base]
-            next[idx] = entry
+            next[idx] = {
+              ...entry,
+              attachments: base[idx].attachments,
+              replyToKey: base[idx].replyToKey ?? entry.replyToKey
+            }
             return next
           }
           return [...base, entry]
@@ -954,6 +982,54 @@ function App(): React.ReactElement {
   useEffect(() => {
     chat.forEach((entry) => resolveInlineFile(entry.content, entry.key))
   }, [chat])
+
+  // Удалённые http(s)-вложения CSP не покажет: подтягиваем их в main,
+  // превращаем в data URL и кладём на диск, чтобы картинка осталась и после
+  // перезапуска. Страховка для всех источников (генерация, ссылки, история).
+  useEffect(() => {
+    type Task = { key: string; index: number; url: string; sessionId: string }
+    const tasks: Task[] = []
+    const scan = (entries: ChatEntry[], sessionId: string): void => {
+      entries.forEach((entry) => {
+        ;(entry.attachments ?? []).forEach((a, i) => {
+          if (!isRemoteUri(a.uri)) return
+          const token = `${sessionId}|${entry.key}|${i}|${a.uri}`
+          if (remoteMediaRef.current.has(token)) return
+          remoteMediaRef.current.add(token)
+          tasks.push({ key: entry.key, index: i, url: a.uri, sessionId })
+        })
+      })
+    }
+    scan(chat, activeIdRef.current ?? '')
+    Object.entries(mediaBySessionRef.current).forEach(([sid, list]) => scan(list, sid))
+    if (tasks.length === 0) return
+    void Promise.all(tasks.map(async ({ key, index, url, sessionId }) => {
+      try {
+        const dataUrl = await normalizeMediaUri(url, api)
+        if (dataUrl === url) return
+        const saved = await api.mediaSave({
+          dataUrl,
+          name: `media-${Date.now().toString(36)}.png`,
+          projectPath: activeProject?.path
+        }).catch(() => null)
+        const path = saved?.ok ? saved.path : undefined
+        const patch = (e: ChatEntry): ChatEntry => e.key !== key ? e : {
+          ...e,
+          attachments: (e.attachments ?? []).map((a, i) =>
+            i === index && a.uri === url ? { ...a, uri: dataUrl, ...(path ? { path } : {}) } : a
+          )
+        }
+        setChat((prev) => prev.map(patch))
+        const list = mediaBySessionRef.current[sessionId]
+        if (list) {
+          mediaBySessionRef.current[sessionId] = list.map(patch)
+          persistMedia()
+        }
+      } catch {
+        /* ссылка останется как есть; повторной загрузки не будет */
+      }
+    }))
+  }, [chat, api, activeProject?.path])
 
   useEffect(() => {
     const el = chatScrollRef.current
@@ -1110,10 +1186,10 @@ function App(): React.ReactElement {
     setSettingsNotice(null)
   }
 
-  /** VIP: применить провайдера и модель к текущему чату и сохранить как default. */
+  /** PRO: применить провайдера и модель к текущему чату и сохранить как default. */
   const switchModel = async (provider: ProviderId, model: string): Promise<boolean> => {
     if (!settings.vipMode || !isSuperAdmin) {
-      appendSystemNotice(setChat, 'media', 'Ручной выбор модели доступен в VIP-режиме.')
+      appendSystemNotice(setChat, 'media', 'Ручной выбор модели доступен в PRO-режиме.')
       return false
     }
     const key = (settings.apiKeys[provider] ?? '').trim()
@@ -1153,108 +1229,6 @@ function App(): React.ReactElement {
       )
       return false
     }
-  }
-
-  const applyBilling = async (nextBilling: BillingMode): Promise<boolean> => {
-    if (toggleSwitching) return false
-    const prevBilling = billing
-    const prevSettings = settings
-    const prevDraft = settingsDraft
-    setToggleSwitching(true)
-    const withKey = FALLBACK_CHAIN.find((id) => (settings.apiKeys[id] ?? '').trim())
-    const freeProvider: ProviderId = withKey ?? 'groq'
-    const freeModel =
-      PROVIDER_INFO[freeProvider].chainModel ?? PROVIDER_INFO[freeProvider].models[0]
-    let targetProvider: ProviderId
-    let targetModel: string
-    if (nextBilling === 'paid') {
-      targetProvider = 'proxyapi'
-      targetModel = defaultModelForProvider('proxyapi')
-    } else {
-      const currentProvider = settings.model.slice(
-        0,
-        settings.model.indexOf('/')
-      ) as ProviderId
-      if (
-        FALLBACK_CHAIN.includes(currentProvider) &&
-        (settings.apiKeys[currentProvider] ?? '').trim() &&
-        PROVIDER_INFO[currentProvider].models.includes(settings.model)
-      ) {
-        targetProvider = currentProvider
-        targetModel = settings.model
-      } else {
-        targetProvider = freeProvider
-        targetModel = freeModel
-      }
-    }
-    try {
-      const res = await api.settingsSave({
-        ...settings,
-        billing: nextBilling,
-        automation: 'auto',
-        provider: targetProvider,
-        apiKey: (settings.apiKeys[targetProvider] ?? ''),
-        model: targetModel
-      })
-      if (res.ok) {
-        setSettings(res.settings)
-        setSettingsDraft(res.settings)
-        setBilling(nextBilling)
-        const chain = nextBilling === 'paid' ? [] : buildFallbackChain(res.settings.apiKeys)
-        try {
-          await api.sessionFallbackSet(chain)
-        } catch {
-          /* main уже применил настройку */
-        }
-        await refreshCatalog()
-        balanceRefreshRef.current()
-        if (activeId) {
-          try {
-            await api.sessionModelSet(activeId, res.settings.model)
-          } catch {
-            setSessionModels((m) => ({ ...m, [activeId]: res.settings.model }))
-          }
-        }
-        return true
-      }
-      setBilling(prevBilling)
-      setSettings(prevSettings)
-      setSettingsDraft(prevDraft)
-      appendSystemNotice(
-        setChat,
-        'toggleerr',
-        `Не удалось переключить: ${res.error ?? 'неизвестно'}`
-      )
-      return false
-    } catch (err) {
-      setBilling(prevBilling)
-      setSettings(prevSettings)
-      setSettingsDraft(prevDraft)
-      appendSystemNotice(
-        setChat,
-        'toggleerr',
-        `Не удалось переключить: ${err instanceof Error ? err.message : String(err)}`
-      )
-      return false
-    } finally {
-      setToggleSwitching(false)
-    }
-  }
-
-  const switchBilling = async (next: BillingMode): Promise<void> => {
-    if (next === billing || toggleSwitching) return
-    if (next === 'paid') {
-      const account = await api.accountStatus().catch(() => ({ state: 'signed-out' as const }))
-      if (account.state !== 'signed-in') {
-        appendSystemNotice(
-          setChat,
-          'togglekey',
-          'Для режима «Платно» войди в аккаунт Milutti — нажми «Войти» в правой части шапки.'
-        )
-        return
-      }
-    }
-    await applyBilling(next)
   }
 
   const refreshCatalog = async (): Promise<ModelInfo[]> => {
@@ -1503,9 +1477,11 @@ function App(): React.ReactElement {
     const saveAttachments = async (uris: string[], names: string[]): Promise<SessionAttachment[]> => {
       const out: SessionAttachment[] = []
       for (let i = 0; i < uris.length; i += 1) {
-        const uri = uris[i] ?? ''
+        const original = uris[i] ?? ''
         const name = names[i] ?? 'media'
         try {
+          // Провайдер может вернуть http(s)-ссылку — CSP рендерера её не покажет.
+          const uri = await normalizeMediaUri(original, api)
           const saved = await api.mediaSave({
             dataUrl: uri,
             name,
@@ -1513,7 +1489,7 @@ function App(): React.ReactElement {
           })
           out.push(saved.ok && saved.path ? { uri, name, path: saved.path } : { uri, name })
         } catch {
-          out.push({ uri, name })
+          out.push({ uri: original, name })
         }
       }
       return out
@@ -1557,7 +1533,7 @@ function App(): React.ReactElement {
     try {
       const supportsFrames = !!VIDEO_MODELS.find((m) => m.id === command.model)?.supportsFrames
       const imageUris = files
-        .filter((f) => isImageMime(attachmentMime(f.uri)))
+        .filter((f) => isImageMime(attachmentMime(f.uri, f.name)))
         .slice(0, supportsFrames ? 2 : 1)
         .map((f) => f.uri)
       // Модели без поддержки frame_images получают только одну картинку
@@ -1625,8 +1601,14 @@ function App(): React.ReactElement {
     files: SessionAttachment[]
   ): Promise<void> => {
     const userKey = makeLocalKey()
-    appendLocalMessage(source, [], userKey, false)
-    upsertMediaEntry(sessionId, { key: userKey, role: 'user', content: source, ts: Date.now() })
+    appendLocalMessage(source, files, userKey, false)
+    upsertMediaEntry(sessionId, {
+      key: userKey,
+      role: 'user',
+      content: source,
+      ts: Date.now(),
+      attachments: files.length > 0 ? files : undefined
+    })
 
     const resultKey = makeLocalKey()
     const pending: ChatEntry = {
@@ -1644,7 +1626,7 @@ function App(): React.ReactElement {
     }
 
     try {
-      const attached = files.find((f) => isImageMime(attachmentMime(f.uri)))?.uri ?? ''
+      const attached = files.find((f) => isImageMime(attachmentMime(f.uri, f.name)))?.uri ?? ''
       const integrate = !!attached && command.productMode === 'integrate'
       const quality = command.integrateQuality ?? 'hd'
       let baseBackground = command.reuse && !attached
@@ -1765,6 +1747,7 @@ function App(): React.ReactElement {
           background: inpaintBackground,
           size,
           text,
+          renderText: integrate,
           legal,
           layout
         }
@@ -1876,7 +1859,7 @@ function App(): React.ReactElement {
       return
     }
 
-    // VIP: команды остаются для тех, кто любит клавиатуру; кнопки — в шапке чата.
+    // PRO: команды остаются для тех, кто любит клавиатуру; кнопки — в шапке чата.
     const modelCommand = parseModelCommand(content, settings.provider)
     if (modelCommand) {
       clearDraft()
@@ -1898,7 +1881,7 @@ function App(): React.ReactElement {
     // Баннер собирается прямо в чате: /баннер 1920x630 … / /баннер 1000x1000
     const bannerCommand = parseBannerCommand(content)
     if (bannerCommand) {
-      const hasPhoto = files.some((f) => isImageMime(attachmentMime(f.uri)))
+      const hasPhoto = files.some((f) => isImageMime(attachmentMime(f.uri, f.name)))
       const cost = !hasPhoto
         ? bannerCommand.cost
         : bannerCommand.productMode === 'integrate'
@@ -1979,7 +1962,7 @@ function App(): React.ReactElement {
     content: string,
     fileCount: number
   ): Promise<void> => {
-    // В VIP модель выбирает владелец вручную — авто не перезаписывает её.
+    // В PRO модель выбирает владелец вручную — авто не перезаписывает её.
     if (settings.vipMode && isSuperAdmin) return
     const { score } = assessComplexity(content, fileCount)
     const target = chooseAutoModel(settings, billing, score)
@@ -2199,7 +2182,7 @@ function App(): React.ReactElement {
   const headerView: string = view
 
   return (
-    <div style={{ display: 'flex', height: '100vh', background: c.bg, color: c.text, fontFamily: 'system-ui, sans-serif', overflow: 'hidden' }}>
+    <div style={{ display: 'flex', height: '100vh', background: c.bg, color: c.text, fontFamily: view === 'settings' ? settingsDraft.fontFamily : settings.fontFamily, fontSize: view === 'settings' ? settingsDraft.fontSize : settings.fontSize, overflow: 'hidden' }}>
       <aside
         style={{
           width: sidebarWidth,
@@ -2585,6 +2568,7 @@ function App(): React.ReactElement {
         {view === 'settings' ? (
           <SettingsView
             c={c}
+            fontOptions={fontOptions}
             draft={settingsDraft}
             saved={settings}
             busy={settingsBusy}
@@ -2618,6 +2602,17 @@ function App(): React.ReactElement {
               void api.accountLoginStart().catch(() => {})
             }}
             onBack={() => setView('chat')}
+            onResult={(attachments, caption) => {
+              const id = activeIdRef.current
+              if (!id) return
+              upsertMediaEntry(id, {
+                key: makeLocalKey(),
+                role: 'assistant',
+                content: caption,
+                ts: Date.now(),
+                attachments
+              })
+            }}
           />
         ) : (
           <>
@@ -2640,57 +2635,7 @@ function App(): React.ReactElement {
               <span title="Прямая работа с провайдерами, без списаний Milutti" style={{
                 fontSize: 12, fontWeight: 600, padding: '5px 12px', borderRadius: 8,
                 border: `1px solid ${c.accent}`, color: c.accent
-              }}>VIP</span>
-            )}
-            {(!settings.vipMode || !isSuperAdmin) && (
-            <div
-              style={{
-                display: 'flex',
-                border: `1px solid ${c.border}`,
-                borderRadius: 8,
-                overflow: 'hidden'
-              }}
-              title={BILLING_INFO[billing].hint}
-            >
-              <button
-                onClick={() => {
-                  void switchBilling('paid')
-                }}
-                disabled={toggleSwitching}
-                title={BILLING_INFO.paid.hint}
-                style={{
-                  border: 'none',
-                  padding: '5px 12px',
-                  fontSize: 12,
-                  fontFamily: 'inherit',
-                  cursor: toggleSwitching ? 'default' : 'pointer',
-                  background: billing === 'paid' ? c.accent : c.inputBg,
-                  color: billing === 'paid' ? '#fff' : c.textSecondary,
-                  fontWeight: billing === 'paid' ? 600 : 400
-                }}
-              >
-                {BILLING_INFO.paid.label}
-              </button>
-              <button
-                onClick={() => {
-                  void switchBilling('free')
-                }}
-                disabled={toggleSwitching}
-                title={BILLING_INFO.free.hint}
-                style={{
-                  border: 'none',
-                  padding: '5px 12px',
-                  fontSize: 12,
-                  fontFamily: 'inherit',
-                  cursor: toggleSwitching ? 'default' : 'pointer',
-                  background: billing === 'free' ? c.accent : c.inputBg,
-                  color: billing === 'free' ? '#fff' : c.textSecondary,
-                  fontWeight: billing === 'free' ? 600 : 400
-                }}
-              >
-                {BILLING_INFO.free.label}
-              </button>
-            </div>
+              }}>PRO</span>
             )}
             {settings.vipMode && isSuperAdmin && (
               <ChatModelControls
@@ -2850,7 +2795,7 @@ function App(): React.ReactElement {
                         {entry.attachments && entry.attachments.length > 0 && (
                           <AttachmentStrip attachments={entry.attachments} c={c} />
                         )}
-                        <RichText text={entry.content || '…'} onOpenUrl={openInBrowser} linkColor={c.accent} />
+                        <RichText text={entry.content || '…'} onOpenUrl={openInBrowser} linkColor={c.accent} api={api} />
                       </div>
                       {entry.queued && (
                         <span
@@ -2899,13 +2844,13 @@ function App(): React.ReactElement {
                       whiteSpace: 'pre-wrap'
                     }}
                   >
-                    <RichText text={entry.content} onOpenUrl={openInBrowser} linkColor={c.accent} />
+                    <RichText text={entry.content} onOpenUrl={openInBrowser} linkColor={c.accent} api={api} />
                     {timeLine}
                   </div>
                 )
               }
               return (
-                <div key={entry.key} style={{ fontSize: 14, lineHeight: 1.6 }}>
+                <div key={entry.key} style={{ lineHeight: 1.6 }}>
                   {entry.replyToKey &&
                     (() => {
                       // Показываем, на какое сообщение (в том числе из очереди) отвечает ассистент.
@@ -2957,6 +2902,7 @@ function App(): React.ReactElement {
                         text={entry.content || '…'}
                         onOpenUrl={openInBrowser}
                         linkColor={c.accent}
+                        api={api}
                         style={{ whiteSpace: 'pre-wrap' }}
                       />
                     )
@@ -3080,7 +3026,7 @@ function App(): React.ReactElement {
             {attachments.length > 0 && (
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 {attachments.map((a, i) => {
-                  const mime = attachmentMime(a.uri)
+                  const mime = attachmentMime(a.uri, a.name)
                   return (
                     <div
                       key={`${a.name ?? ''}-${i}`}

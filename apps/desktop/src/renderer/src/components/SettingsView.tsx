@@ -2,7 +2,6 @@ import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
 import { useState } from 'react'
 import {
   DEFAULT_SETTINGS,
-  FALLBACK_CHAIN,
   PROVIDER_INFO,
   isPreferredModel,
   sortPreferredModels,
@@ -15,6 +14,7 @@ import type { Palette } from '../lib/theme'
 
 export function SettingsView({
   c,
+  fontOptions,
   draft,
   saved,
   busy,
@@ -30,6 +30,7 @@ export function SettingsView({
   onBack
 }: {
   c: Palette
+  fontOptions: Array<{ value: string; label: string }>
   draft: AppSettings
   saved: AppSettings
   busy: boolean
@@ -48,6 +49,8 @@ export function SettingsView({
   const [models, setModels] = useState<string[]>([])
   const [modelsError, setModelsError] = useState('')
   const vip = draft.vipMode
+  /** Провайдеры, ключи и прокси настраиваются только в PRO-режиме. */
+  const pro = vip && isSuperAdmin
   const dirty =
     draft.vipMode !== saved.vipMode ||
     draft.provider !== saved.provider ||
@@ -56,8 +59,10 @@ export function SettingsView({
     draft.proxyUrl !== saved.proxyUrl ||
     draft.launchOnStartup !== saved.launchOnStartup ||
     draft.accentColor !== saved.accentColor ||
+    draft.fontFamily !== saved.fontFamily ||
+    draft.fontSize !== saved.fontSize ||
     JSON.stringify(draft.apiKeys) !== JSON.stringify(saved.apiKeys)
-  const apiKeyNeeded = meta.envKey !== '' && ((vip && isSuperAdmin) || draft.provider !== 'proxyapi')
+  const apiKeyNeeded = pro && meta.envKey !== ''
 
   const fieldStyle: CSSProperties = {
     border: `1px solid ${c.border}`,
@@ -122,6 +127,53 @@ export function SettingsView({
 
       <div style={{ flex: 1, overflowY: 'auto' }}>
         <div style={{ maxWidth: 680, margin: '0 auto', padding: '24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+          <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>Оформление</span>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 12, color: c.textSecondary }}>Шрифт интерфейса</span>
+              <select
+                value={draft.fontFamily}
+                onChange={(e) => onDraftChange({ ...draft, fontFamily: e.target.value })}
+                style={fieldStyle}
+              >
+                {fontOptions.map((f) => (
+                  <option key={f.value} value={f.value}>{f.label}</option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 12, color: c.textSecondary }}>
+                Размер шрифта: {draft.fontSize} px
+              </span>
+              <input
+                type="range"
+                min={11}
+                max={22}
+                step={1}
+                value={draft.fontSize}
+                onChange={(e) => onDraftChange({ ...draft, fontSize: Number(e.target.value) })}
+                style={{ width: '100%', accentColor: c.accent, cursor: 'pointer' }}
+              />
+            </label>
+            <div
+              style={{
+                padding: '12px 14px',
+                borderRadius: 10,
+                border: `1px solid ${c.border}`,
+                background: c.sidebarBg,
+                fontFamily: draft.fontFamily,
+                fontSize: draft.fontSize,
+                color: c.text,
+                lineHeight: 1.5
+              }}
+            >
+              Предпросмотр: Съешь же ещё этих мягких французских булок, да выпей чаю. 1234567890
+            </div>
+            <span style={{ fontSize: 11, color: c.textSecondary }}>
+              Изменения видны сразу; чтобы сохранить — нажми «Сохранить» внизу.
+            </span>
+          </section>
+
           {isSuperAdmin && (
             <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
@@ -135,18 +187,19 @@ export function SettingsView({
                   }}
                   style={{ width: 16, height: 16, accentColor: c.accent, cursor: 'pointer' }}
                 />
-                <span style={{ fontSize: 13, fontWeight: 600 }}>VIP-режим — прямая работа с провайдерами</span>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>PRO-режим — прямая работа с провайдерами</span>
               </label>
               <span style={{ fontSize: 12, color: c.textSecondary }}>
-                Все провайдеры и все модели вручную, баланс ProxyAPI, без списаний Milutti.
+                Все провайдеры и все модели вручную.
               </span>
             </section>
           )}
 
+          {pro && (
           <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>Провайдер LLM</span>
             {(Object.keys(PROVIDER_INFO) as ProviderId[])
-              .filter((id) => (vip && isSuperAdmin) || FALLBACK_CHAIN.includes(id as ProviderId))
+              .filter((id) => pro)
               .map((id) => {
                 const info = PROVIDER_INFO[id]
                 const active = draft.provider === id
@@ -199,8 +252,9 @@ export function SettingsView({
                 )
             })}
           </section>
+          )}
 
-          {vip && isSuperAdmin && (
+          {pro && (
             <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <span style={{ fontSize: 13, fontWeight: 600 }}>Модель (любая из каталога провайдера)</span>
               <input
@@ -278,11 +332,11 @@ export function SettingsView({
             </section>
           )}
 
-          {isSuperAdmin && (
+          {pro && (
           <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>Платный доступ без VPN</span>
             <span style={{ fontSize: 12, color: c.textSecondary }}>
-              Ключ платного доступа используется только в режиме «Платно».
+              Ключ ProxyAPI нужен только в PRO-режиме. В обычном режиме запросы идут через аккаунт Milutti, генерация — с баланса.
             </span>
             <input
               type="password"
@@ -312,6 +366,10 @@ export function SettingsView({
             >
               Где взять ключ
             </button>
+          </section>
+          )}
+
+          <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <button
               onClick={onTestSound}
               style={{
@@ -329,7 +387,6 @@ export function SettingsView({
               Проверить звук оповещения
             </button>
           </section>
-          )}
 
           {apiKeyNeeded && (
             <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -368,6 +425,7 @@ export function SettingsView({
             </section>
           )}
 
+          {pro && (
           <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>Прокси (необязательно)</span>
             <input
@@ -377,6 +435,7 @@ export function SettingsView({
               style={fieldStyle}
             />
           </section>
+          )}
 
           <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>Приложение</span>

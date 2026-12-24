@@ -55,6 +55,12 @@ export const IPC = {
   MediaVideoStatus: 'media:video:status',
   MediaSave: 'media:save',
   MediaLoad: 'media:load',
+  /** Скачать удалённую картинку/видео в main и вернуть data URL (CSP рендерера запрещает https). */
+  MediaFetch: 'media:fetch',
+  /** Прочитать локальный файл (картинку) по абсолютному пути и вернуть data URL. */
+  FileLoad: 'file:load',
+  /** Список гарнитур, установленных в системе. */
+  FontList: 'font:list',
   BannerCompose: 'banner:compose',
   BannerPlaceProduct: 'banner:place-product',
   BannerInpaint: 'banner:inpaint',
@@ -300,6 +306,20 @@ export interface BannerConfig {
   size: BannerSize
   /** Строки надписей — для справки и будущих пересборок. */
   text?: string[]
+  /** true — надписи верстает код (режим «вписать», модель их не рисует). */
+  renderText?: boolean
+  /** Промо-блоки: крупный код и подпись под ним или справа от него. */
+  promo?: Array<{
+    code: string
+    label?: string[]
+    labelPosition?: 'under' | 'right' | 'left' | 'above'
+  }>
+  /** Логотип data URL — добавляется кодом при renderText. */
+  logo?: string
+  /** Шрифт надписей: 'bahnschrift' или по умолчанию Century Gothic. */
+  font?: string
+  /** Путь к шрифту юртекста; по умолчанию Roboto VF. */
+  legalFont?: string
   /** Юртекст — верстается кодом без изменений. */
   legal?: string[]
   gold?: [number, number, number] | 'auto'
@@ -383,6 +403,21 @@ export interface MediaSaveResult {
   /** Имя файла внутри каталога медиа (без путей). */
   path?: string
   error?: string
+}
+
+export interface MediaFetchRequest {
+  url: string
+}
+
+export interface MediaFetchResult {
+  ok: boolean
+  /** data:<mime>;base64,… — готов к показу в ленте и сохранению на диск. */
+  dataUrl?: string
+  error?: string
+}
+
+export interface FileLoadRequest {
+  path: string
 }
 
 export interface MediaModelInfo {
@@ -469,7 +504,8 @@ export type ProviderId =
   | 'openai'
   | 'proxyapi'
 
-export type BillingMode = 'paid' | 'free'
+/** Единственный рабочий режим: всё через Milutti, оплата с баланса пользователя. */
+export type BillingMode = 'paid'
 
 export type AutomationMode = 'auto' | 'manual'
 
@@ -480,12 +516,8 @@ export interface ToggleInfo {
 
 export const BILLING_INFO: Record<BillingMode, ToggleInfo> = {
   paid: {
-    label: 'Платно',
-    hint: 'Запросы идут через Milutti, без vpn'
-  },
-  free: {
-    label: 'Бесплатно',
-    hint: 'Бесплатные провайдеры: Groq, Cerebras, GitHub Models, OpenRouter, Gemini'
+    label: 'Milutti',
+    hint: 'Все запросы идут через Milutti, без VPN. Генерация картинок и видео — с баланса аккаунта.'
   }
 }
 
@@ -735,20 +767,44 @@ export interface AppSettings {
   automation: AutomationMode
   launchOnStartup: boolean
   accentColor: string
+  /** Шрифт интерфейса (CSS font-family). */
+  fontFamily: string
+  /** Базовый размер шрифта интерфейса в пикселях. */
+  fontSize: number
   apiKeys: Partial<Record<ProviderId, string>>
-  /** VIP-режим: работа напрямую с провайдерами, без биллинга Milutti. */
+  /** PRO-режим: работа напрямую с провайдерами по своим ключам, без биллинга Milutti. */
   vipMode: boolean
 }
+
+/** Гарнитуры, доступные в настройках интерфейса (значения — CSS font-family). */
+export const FONT_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'system-ui, sans-serif', label: 'Системный' },
+  { value: 'Inter, system-ui, sans-serif', label: 'Inter' },
+  { value: 'Arial, sans-serif', label: 'Arial' },
+  { value: 'Helvetica, Arial, sans-serif', label: 'Helvetica' },
+  { value: 'Verdana, sans-serif', label: 'Verdana' },
+  { value: 'Tahoma, sans-serif', label: 'Tahoma' },
+  { value: 'Segoe UI, system-ui, sans-serif', label: 'Segoe UI' },
+  { value: '"Times New Roman", serif', label: 'Times New Roman' },
+  { value: 'Georgia, serif', label: 'Georgia' },
+  { value: 'Garamond, Georgia, serif', label: 'Garamond' },
+  { value: '"Courier New", monospace', label: 'Courier New' },
+  { value: 'Consolas, "Courier New", monospace', label: 'Consolas' },
+  { value: '"Trebuchet MS", sans-serif', label: 'Trebuchet MS' },
+  { value: 'Impact, sans-serif', label: 'Impact' }
+]
 
 export const DEFAULT_SETTINGS: AppSettings = {
   provider: 'groq',
   apiKey: '',
   model: PROVIDER_INFO.groq.models[0],
   proxyUrl: '',
-  billing: 'free',
+  billing: 'paid',
   automation: 'auto',
   launchOnStartup: false,
   accentColor: '#6c3d98',
+  fontFamily: 'system-ui, sans-serif',
+  fontSize: 14,
   apiKeys: {},
   vipMode: false
 }
@@ -760,7 +816,7 @@ export interface SettingsSaveResult {
   error?: string
 }
 
-/** Результат загрузки всех моделей провайдера (только VIP-режим). */
+/** Результат загрузки всех моделей провайдера (только PRO-режим). */
 export interface ModelsFetchResult {
   ok: boolean
   models: string[]
@@ -860,6 +916,9 @@ export interface IpcApi {
   mediaVideoStatus(id: string): Promise<MediaVideoTask>
   mediaSave(req: MediaSaveRequest): Promise<MediaSaveResult>
   mediaLoad(req: MediaLoadRequest): Promise<string>
+  mediaFetch(req: MediaFetchRequest): Promise<MediaFetchResult>
+  fileLoad(req: FileLoadRequest): Promise<MediaFetchResult>
+  fontList(): Promise<string[]>
   bannerCompose(req: BannerConfig): Promise<BannerResult>
   bannerPlaceProduct(req: BannerPlaceProductRequest): Promise<BannerResult>
   bannerInpaint(req: BannerInpaintRequest): Promise<BannerResult>

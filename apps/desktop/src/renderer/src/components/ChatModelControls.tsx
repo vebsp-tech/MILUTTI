@@ -8,7 +8,7 @@ import {
 import type { Palette } from '../lib/theme'
 import { modelShortLabel } from '../lib/uiFormat'
 
-/** Кнопки «Провайдер» и «Модель» в шапке чата (только VIP). */
+/** Кнопки «Провайдер» и «Модель» в шапке чата (только PRO). */
 export function ChatModelControls({
   c,
   provider,

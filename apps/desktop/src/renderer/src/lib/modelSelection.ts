@@ -1,5 +1,4 @@
 import {
-  FALLBACK_CHAIN,
   PROVIDER_INFO,
   type AppSettings,
   type BillingMode,
@@ -9,7 +8,7 @@ import {
 /** Уровень сложности запроса: 0 — простой, 1 — средний, 2 — сложный. */
 export type AutoLevel = 0 | 1 | 2
 
-/** Порог, выше которого бесплатный режим считает запрос сложным (как и раньше). */
+/** Порог сложности запроса (используется авто-выбором модели Milutti). */
 export const COMPLEX_THRESHOLD = 5
 
 /**
@@ -41,38 +40,14 @@ export const PAID_MODEL_BY_LEVEL: Record<AutoLevel, string> = {
  * входных данных, поэтому его можно покрыть юнит-тестами и переиспользовать.
  */
 export function chooseAutoModel(
-  settings: AppSettings,
-  billing: BillingMode,
+  _settings: AppSettings,
+  _billing: BillingMode,
   score: number
 ): string | null {
   const level = complexityLevel(score)
-
-  if (billing === 'paid') {
-    // Платный режим: модель по уровню сложности (экономия затрат).
-    return PAID_MODEL_BY_LEVEL[level] ?? PROVIDER_INFO.proxyapi.chainModel ?? null
-  }
-
-  // Бесплатный режим: сложные запросы — на сильную модель, если есть ключ Copilot.
-  if (score >= COMPLEX_THRESHOLD) {
-    return (settings.apiKeys['github-copilot'] ?? '').trim()
-      ? PROVIDER_INFO['github-copilot'].chainModel ?? null
-      : null
-  }
-
-  // Простые запросы — первый провайдер из резервной цепочки с ключом.
-  for (const id of FALLBACK_CHAIN) {
-    if (!(settings.apiKeys[id] ?? '').trim()) continue
-    const model = PROVIDER_INFO[id].chainModel
-    if (model) return model
-  }
-  return null
+  // Все запросы идут через Milutti: модель выбирается по уровню сложности.
+  return PAID_MODEL_BY_LEVEL[level] ?? PROVIDER_INFO.proxyapi.chainModel ?? null
 }
-
-/**
- * Провайдеры, доступные в бесплатном режиме: у всех них есть бесплатный тариф.
- * У OpenRouter доступны только модели с суффиксом :free.
- */
-export const FREE_PROVIDERS: ProviderId[] = [...FALLBACK_CHAIN]
 
 /** Провайдер модели по её идентификатору вида "provider/model". */
 export function modelProvider(model: string): ProviderId | null {
@@ -82,20 +57,14 @@ export function modelProvider(model: string): ProviderId | null {
 }
 
 /**
- * Доступна ли модель в текущем режиме оплаты.
- * Платный режим — только модели ProxyAPI, остальные платные скрыты.
- * Бесплатный режим — только бесплатные провайдеры, у OpenRouter только :free.
+ * В обычном режиме доступен только Milutti (провайдер proxyapi).
+ * PRO-режим управляет своими ключами отдельно и эти ограничения не накладывает.
  */
-export function isModelAvailable(billing: BillingMode, model: string): boolean {
-  const provider = modelProvider(model)
-  if (!provider) return false
-  if (billing === 'paid') return provider === 'proxyapi'
-  if (!FREE_PROVIDERS.includes(provider)) return false
-  if (provider === 'openrouter') return model.endsWith(':free')
-  return true
+export function isModelAvailable(_billing: BillingMode, model: string): boolean {
+  return modelProvider(model) === 'proxyapi'
 }
 
-/** Провайдеры, которые можно выбрать в текущем режиме оплаты. */
-export function availableProviders(billing: BillingMode): ProviderId[] {
-  return billing === 'paid' ? ['proxyapi'] : [...FALLBACK_CHAIN]
+/** Единственный провайдер обычного режима. */
+export function availableProviders(_billing: BillingMode): ProviderId[] {
+  return ['proxyapi']
 }

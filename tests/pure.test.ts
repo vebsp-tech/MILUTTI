@@ -24,7 +24,7 @@ const settingsWith = (
   apiKey: '',
   model: PROVIDER_INFO.groq.models[0],
   proxyUrl: '',
-  billing: 'free' as const,
+  billing: 'paid' as const,
   automation: 'auto' as const,
   launchOnStartup: false,
   accentColor: '#6c3d98',
@@ -120,29 +120,19 @@ describe('chooseAutoModel', () => {
     expect(PAID_MODEL_BY_LEVEL[1]).toBe(PAID_MODEL_BY_LEVEL[2])
   })
 
-  it('сложный запрос в бесплатном режиме использует Copilot только при наличии ключа', () => {
-    expect(chooseAutoModel(settingsWith({ 'github-copilot': 'k' }), 'free', 6)).toBe(
-      PROVIDER_INFO['github-copilot'].chainModel
+  it('наличие сторонних ключей не влияет на выбор модели', () => {
+    expect(chooseAutoModel(settingsWith({ 'github-copilot': 'k' }), 'paid', 6)).toBe(
+      'proxyapi/tencent/hy4-flash'
     )
-    expect(chooseAutoModel(settingsWith({}), 'free', 6)).toBe(null)
-  })
-
-  it('простой запрос в бесплатном режиме берёт первого провайдера из цепочки с ключом', () => {
-    expect(chooseAutoModel(settingsWith({ cerebras: 'k' }), 'free', 0)).toBe(
-      PROVIDER_INFO.cerebras.chainModel
+    expect(chooseAutoModel(settingsWith({ cerebras: 'k' }), 'paid', 0)).toBe(
+      'proxyapi/tencent/hy4-flash'
     )
-    expect(chooseAutoModel(settingsWith({}), 'free', 0)).toBe(null)
   })
 })
 
 describe('availableProviders', () => {
-  it('в платном режиме доступен только ProxyAPI', () => {
+  it('обычный режим предлагает только Milutti', () => {
     expect(availableProviders('paid')).toEqual(['proxyapi'])
-  })
-
-  it('в бесплатном режиме доступны только провайдеры из цепочки', () => {
-    expect(availableProviders('free')).toEqual(FALLBACK_CHAIN)
-    expect(availableProviders('free')).not.toContain('proxyapi')
   })
 })
 
@@ -152,20 +142,10 @@ describe('isModelAvailable', () => {
     expect(modelProvider('нет-слеша')).toBe(null)
   })
 
-  it('в платном режиме пропускает только модели ProxyAPI', () => {
+  it('пропускает только модели Milutti (ProxyAPI)', () => {
     expect(isModelAvailable('paid', 'proxyapi/tencent/hy4-flash')).toBe(true)
     expect(isModelAvailable('paid', 'groq/openai/gpt-oss-120b')).toBe(false)
+    expect(isModelAvailable('paid', 'openrouter/nvidia/nemotron:free')).toBe(false)
     expect(isModelAvailable('paid', 'unknown/gpt-5.4')).toBe(false)
-  })
-
-  it('в бесплатном режиме скрывает платные модели', () => {
-    expect(isModelAvailable('free', 'groq/openai/gpt-oss-120b')).toBe(true)
-    expect(isModelAvailable('free', 'proxyapi/tencent/hy4-flash')).toBe(false)
-    expect(isModelAvailable('free', 'unknown/gpt-5.4')).toBe(false)
-  })
-
-  it('в бесплатном режиме OpenRouter доступен только с :free', () => {
-    expect(isModelAvailable('free', 'openrouter/nvidia/nemotron:free')).toBe(true)
-    expect(isModelAvailable('free', 'openrouter/anthropic/claude-sonnet-4.6')).toBe(false)
   })
 })
