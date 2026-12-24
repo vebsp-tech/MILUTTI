@@ -25,6 +25,7 @@ const api: IpcApi = {
   modelList: () => ipcRenderer.invoke(IPC.ModelList),
   modelsFetch: (provider: ProviderId, apiKey: string) =>
     ipcRenderer.invoke(IPC.ModelsFetch, provider, apiKey),
+  clipboardWrite: (text: string) => ipcRenderer.invoke(IPC.ClipboardWrite, text),
   balanceGet: () => ipcRenderer.invoke(IPC.BalanceGet),
   billingHistory: () => ipcRenderer.invoke(IPC.BillingHistory),
   onSessionEvent: (listener: (event: SessionEvent) => void) => {

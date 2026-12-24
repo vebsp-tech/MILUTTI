@@ -2754,6 +2754,17 @@ function App(): React.ReactElement {
           <div
             ref={chatScrollRef}
             onScroll={handleChatScroll}
+            onCopy={(e) => {
+              // Пишем буфер через IPC: на macOS системный ⌘C в ленте чата
+              // иногда не доходит до clipboard, хотя выделение есть.
+              const text = window.getSelection()?.toString() ?? ''
+              if (!text) return
+              e.preventDefault()
+              void api.clipboardWrite(text).catch(() => {
+                // Если IPC недоступен — оставляем системное копирование.
+                e.clipboardData?.setData('text/plain', text)
+              })
+            }}
             style={{ height: '100%', overflowY: 'auto' }}
           >
           <div style={{ maxWidth: 860, margin: '0 auto', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>

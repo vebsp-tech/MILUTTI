@@ -40,6 +40,7 @@ export const IPC = {
   BrowserEvents: 'browser:events',
   AdminStatus: 'admin:status',
   SoundPlay: 'sound:play',
+  ClipboardWrite: 'clipboard:write',
   AccountStatus: 'account:status',
   AccountLoginStart: 'account:login:start',
   AccountLoginCancel: 'account:login:cancel',
@@ -1011,6 +1012,7 @@ export interface IpcApi {
   sessionFallbackSet(chain: string[]): Promise<void>
   modelList(): Promise<ModelInfo[]>
   modelsFetch(provider: ProviderId, apiKey: string): Promise<ModelsFetchResult>
+  clipboardWrite(text: string): Promise<void>
   balanceGet(): Promise<BalanceResult>
   billingHistory(): Promise<BillingHistoryResult>
   onSessionEvent(listener: (event: SessionEvent) => void): () => void

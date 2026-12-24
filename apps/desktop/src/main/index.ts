@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, WebContentsView } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell, WebContentsView } from 'electron'
 import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { basename, join } from 'path'
@@ -820,7 +820,12 @@ function createWindow(): void {
   })
 
   win.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(permission === 'media')
+    // clipboard-разрешения нужны для копирования текста из ленты чата на macOS.
+    callback(
+      permission === 'media' ||
+      permission === 'clipboard-read' ||
+      permission === 'clipboard-sanitized-write'
+    )
   })
 
   win.once('ready-to-show', () => {
@@ -1682,6 +1687,12 @@ app.whenReady().then(async () => {
   ipcMain.handle(IPC.AdminStatus, () => isSuperAdminActive())
   // Резервный звук на случай, если Web Audio в рендерере недоступен.
   ipcMain.handle(IPC.SoundPlay, () => shell.beep())
+
+  // Явное копирование выделенного текста: на macOS системный ⌘C в ленте
+  // чата иногда не доходит до буфера, поэтому пишем через Electron напрямую.
+  ipcMain.handle(IPC.ClipboardWrite, (_e, text: string) => {
+    clipboard.writeText(typeof text === 'string' ? text : '')
+  })
 
   // Аккаунт Milutti: вход по коду, токен в системном хранилище.
   let lastAccountState = account.accountStatus().state
