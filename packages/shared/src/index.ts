@@ -11,6 +11,7 @@ export const IPC = {
   SessionMessages: 'session:messages',
   SessionDelete: 'session:delete',
   SessionModel: 'session:model',
+  SessionModelsMigrate: 'session:models:migrate',
   SessionFallbackSet: 'session:fallback:set',
   SessionEvents: 'session:events',
   ModelList: 'model:list',
@@ -1010,6 +1011,7 @@ export interface IpcApi {
   sessionInterrupt(sessionId: string): Promise<void>
   sessionModelGet(sessionId: string): Promise<string | null>
   sessionModelSet(sessionId: string, model: string): Promise<void>
+  sessionModelsMigrate(targetModel: string): Promise<{ migrated: number }>
   sessionFallbackSet(chain: string[]): Promise<void>
   modelList(): Promise<ModelInfo[]>
   modelsFetch(provider: ProviderId, apiKey: string): Promise<ModelsFetchResult>

@@ -413,6 +413,40 @@ function applyLaunchOnStartup(enabled: boolean): void {
   })
 }
 
+/**
+ * Суперадмин в PRO на бесплатной OpenCode-модели: переводим все сессии,
+ * оставшиеся на платном proxyapi, чтобы случайный старый чат не списывал.
+ */
+async function migratePaidSessionsToFree(targetModel: string): Promise<number> {
+  if (!isSuperAdminActive()) return 0
+  const ref = parseModelRef(targetModel)
+  if (!ref || ref.providerID !== 'opencode' || !isFreeModel('opencode', targetModel)) return 0
+  if (engine.state() !== 'running') return 0
+  const projects = await loadProjects()
+  const dirs = [...new Set([process.cwd(), ...projects.map((p) => p.path).filter(Boolean)])]
+  const ids = new Set<string>()
+  for (const dir of dirs) {
+    try {
+      for (const s of await engine.listSessions(dir)) ids.add(s.id)
+    } catch {
+      /* проект мог быть удалён */
+    }
+  }
+  let migrated = 0
+  for (const id of ids) {
+    try {
+      const current = await engine.getSessionModel(id)
+      if (current?.startsWith('proxyapi/')) {
+        await engine.switchSessionModel(id, ref)
+        migrated++
+      }
+    } catch {
+      /* сессия могла исчезнуть */
+    }
+  }
+  return migrated
+}
+
 async function loadSettings(): Promise<AppSettings> {
   if (settingsCache) return settingsCache
   try {
@@ -911,6 +945,9 @@ app.whenReady().then(async () => {
     if (!ref) throw new Error(`invalid model "${model}" (expected "provider/model-id")`)
     return engine.switchSessionModel(sessionId, ref)
   })
+  ipcMain.handle(IPC.SessionModelsMigrate, (_e, targetModel: string) =>
+    migratePaidSessionsToFree(targetModel)
+  )
   ipcMain.handle(IPC.SessionFallbackSet, (_e, chain: string[]) => {
     engine.setFallbackChain(Array.isArray(chain) ? chain : [], chain.length > 0)
   })
@@ -1771,6 +1808,10 @@ app.whenReady().then(async () => {
     (handle) => {
       console.log(`[engine] auto-started on port ${handle.port}`)
       applyFallbackChain(bootSettings)
+      if (bootSettings.vipMode && bootSettings.provider === 'opencode' &&
+          isFreeModel('opencode', bootSettings.model)) {
+        void migratePaidSessionsToFree(bootSettings.model)
+      }
       restartAttempts = 0
     },
     (err) => {

@@ -21,6 +21,8 @@ const api: IpcApi = {
   sessionModelGet: (sessionId) => ipcRenderer.invoke(IPC.SessionModel, sessionId),
   sessionModelSet: (sessionId, model) =>
     ipcRenderer.invoke(IPC.SessionModel, sessionId, model),
+  sessionModelsMigrate: (targetModel: string) =>
+    ipcRenderer.invoke(IPC.SessionModelsMigrate, targetModel),
   sessionFallbackSet: (chain) => ipcRenderer.invoke(IPC.SessionFallbackSet, chain),
   modelList: () => ipcRenderer.invoke(IPC.ModelList),
   modelsFetch: (provider: ProviderId, apiKey: string) =>

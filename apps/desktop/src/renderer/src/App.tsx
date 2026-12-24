@@ -1183,6 +1183,30 @@ function App(): React.ReactElement {
             ? `Сохранено. Движок перезапущен с моделью ${modelLabel}.`
             : 'Сохранено. Движок подхватит настройки при следующем запуске.'
         })
+        // PRO + бесплатная OpenCode-модель: переводим все старые чаты с proxyapi,
+        // чтобы ни одна сессия не продолжала списывать незаметно.
+        if (res.settings.vipMode && isSuperAdmin &&
+            res.settings.provider === 'opencode' &&
+            isFreeModel('opencode', res.settings.model)) {
+          try {
+            const { migrated } = await api.sessionModelsMigrate(res.settings.model)
+            if (migrated > 0) {
+              setSessionModels((prev) => {
+                const next: Record<string, string> = {}
+                for (const [id, m] of Object.entries(prev)) {
+                  next[id] = modelProvider(m) === 'proxyapi' ? res.settings.model : m
+                }
+                return next
+              })
+              setSettingsNotice({
+                kind: 'ok',
+                text: `Сохранено. Переведено на ${res.settings.model}: ${migrated} чат(ов) с платного слоя.`
+              })
+            }
+          } catch {
+            /* миграция не критична для сохранения */
+          }
+        }
         const st = await api.engineStatus()
         setEngine(st)
         setStatus(
