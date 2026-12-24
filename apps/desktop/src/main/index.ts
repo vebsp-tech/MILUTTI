@@ -13,6 +13,7 @@ import {
   FALLBACK_CHAIN,
   PROVIDER_INFO,
   buildFallbackChain,
+  defaultModelForProvider,
   type AppSettings,
   type AutomationMode,
   type BillingMode,
@@ -523,6 +524,10 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
   if (providers.length > 0) {
     opts.providers = providers
     opts.defaultModel = s.model || meta.models[0]
+  } else if (s.vipMode && s.provider === 'opencode') {
+    // Big Pickle — встроенная бесплатная модель, ключ не нужен. Задаём модель
+    // явно: иначе конфиг не создаётся и инструкции MILUTTI не применяются.
+    opts.defaultModel = s.model || defaultModelForProvider('opencode')
   }
   if (s.proxyUrl) {
     opts.proxyUrl = s.proxyUrl
@@ -898,12 +903,13 @@ app.whenReady().then(async () => {
     openrouter: 'https://openrouter.ai/api/v1/models',
     openai: 'https://api.openai.com/v1/models',
     groq: 'https://api.groq.com/openai/v1/models',
-    cerebras: 'https://api.cerebras.ai/v1/models'
+    cerebras: 'https://api.cerebras.ai/v1/models',
+    opencode: 'https://opencode.ai/inference/v1/models'
   }
   ipcMain.handle(IPC.ModelsFetch, async (_e, provider: ProviderId, apiKey: string): Promise<ModelsFetchResult> => {
     const url = MODEL_LIST_URL[provider]
     if (!url) return { ok: false, models: [], error: 'Этот провайдер не отдаёт список моделей' }
-    if (!apiKey && provider !== 'openrouter') {
+    if (!apiKey && provider !== 'openrouter' && provider !== 'opencode') {
       return { ok: false, models: [], error: 'Укажите ключ провайдера' }
     }
     try {

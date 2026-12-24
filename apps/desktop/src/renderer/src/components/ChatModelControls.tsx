@@ -179,8 +179,8 @@ export function ChatModelControls({
                     <span style={{ flex: 1, fontWeight: id === provider ? 700 : 400 }}>
                       {info.label}
                     </span>
-                    <span style={{ fontSize: 11, color: hasKey ? c.accent : c.textSecondary }}>
-                      {hasKey ? 'ключ есть' : 'нет ключа'}
+                    <span style={{ fontSize: 11, color: hasKey || !info.envKey ? c.accent : c.textSecondary }}>
+                      {!info.envKey ? 'бесплатно' : hasKey ? 'ключ есть' : 'нет ключа'}
                     </span>
                   </button>
                 )

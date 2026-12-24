@@ -503,6 +503,7 @@ export type ProviderId =
   | 'google'
   | 'openai'
   | 'proxyapi'
+  | 'opencode'
 
 /** Единственный рабочий режим: всё через Milutti, оплата с баланса пользователя. */
 export type BillingMode = 'paid'
@@ -539,7 +540,8 @@ const PROVIDER_NPM: Record<ProviderId, string | undefined> = {
   openrouter: '@openrouter/ai-sdk-provider',
   google: '@ai-sdk/google',
   openai: '@ai-sdk/openai',
-  proxyapi: '@ai-sdk/openai-compatible'
+  proxyapi: '@ai-sdk/openai-compatible',
+  opencode: '@ai-sdk/openai-compatible'
 }
 
 const PROVIDER_ENV: Record<ProviderId, string> = {
@@ -549,7 +551,9 @@ const PROVIDER_ENV: Record<ProviderId, string> = {
   openrouter: 'OPENROUTER_API_KEY',
   google: 'GOOGLE_API_KEY',
   openai: 'OPENAI_API_KEY',
-  proxyapi: 'PROXYAPI_API_KEY'
+  proxyapi: 'PROXYAPI_API_KEY',
+  // Встроенные бесплатные модели OpenCode работают без ключа.
+  opencode: ''
 }
 
 export interface ProviderMeta {
@@ -652,6 +656,15 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderMeta> = {
     ],
     chainModel: 'proxyapi/tencent/hy4-flash',
     hint: 'Запросы идут через Milutti, без vpn'
+  },
+  opencode: {
+    label: 'OpenCode',
+    envKey: '',
+    npm: '@ai-sdk/openai-compatible',
+    baseURL: 'https://opencode.ai/inference/openai/v1',
+    models: ['opencode/big-pickle'],
+    chainModel: 'opencode/big-pickle',
+    hint: 'Бесплатная встроенная модель Big Pickle — без ключа и без VPN. Контекст 200K.'
   }
 }
 
@@ -667,6 +680,7 @@ export function defaultModelForProvider(id: ProviderId): string {
  */
 export function isPreferredModel(provider: ProviderId, model: string): boolean {
   if (provider === 'proxyapi') return model === PROVIDER_INFO.proxyapi.chainModel
+  if (provider === 'opencode') return true
   if (provider === 'openrouter') return model.toLowerCase().includes(':free')
   return false
 }

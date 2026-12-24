@@ -17,6 +17,13 @@ describe('приоритетные модели', () => {
     expect(isPreferredModel('proxyapi', 'proxyapi/deepseek/deepseek-v4.1-flash')).toBe(false)
   })
 
+  it('бесплатный Big Pickle доступен в PRO без ключа', () => {
+    expect(PROVIDER_INFO.opencode.envKey).toBe('')
+    expect(PROVIDER_INFO.opencode.models).toEqual(['opencode/big-pickle'])
+    expect(defaultModelForProvider('opencode')).toBe('opencode/big-pickle')
+    expect(isPreferredModel('opencode', 'opencode/big-pickle')).toBe(true)
+  })
+
   it('подсвечивает бесплатные модели OpenRouter', () => {
     expect(isPreferredModel('openrouter', 'openrouter/nvidia/nemotron-3.5-lightning:free')).toBe(true)
     expect(isPreferredModel('openrouter', 'openrouter/anthropic/claude-sonnet-4.5')).toBe(false)

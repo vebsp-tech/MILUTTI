@@ -1193,7 +1193,8 @@ function App(): React.ReactElement {
       return false
     }
     const key = (settings.apiKeys[provider] ?? '').trim()
-    if (!key) {
+    // Встроенные бесплатные модели (opencode/big-pickle) работают без ключа.
+    if (!key && PROVIDER_INFO[provider].envKey !== '') {
       appendSystemNotice(
         setChat,
         'media',
