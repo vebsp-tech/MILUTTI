@@ -567,10 +567,11 @@ function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['s
   if (providers.length > 0) {
     opts.providers = providers
     opts.defaultModel = s.model || meta.models[0]
-  } else if (s.vipMode && s.provider === 'opencode') {
-    // Big Pickle — встроенная бесплатная модель, ключ не нужен. Задаём модель
-    // явно: иначе конфиг не создаётся и инструкции MILUTTI не применяются.
-    opts.defaultModel = s.model || defaultModelForProvider('opencode')
+  } else {
+    // Всегда задаём модель явно, даже без ключей: иначе OPENCODE_CONFIG_CONTENT
+    // не создаётся, встроенный CLI подхватывает свои free-модели и не получает
+    // глобальные инструкции MILUTTI (проявлялось на сборке для macOS).
+    opts.defaultModel = s.model || defaultModelForProvider(s.provider)
   }
   if (s.proxyUrl) {
     opts.proxyUrl = s.proxyUrl
@@ -924,8 +925,17 @@ app.whenReady().then(async () => {
   ipcMain.handle(IPC.SessionList, (_e, directory?: string) => engine.listSessions(directory))
   ipcMain.handle(
     IPC.SessionSend,
-    (_e, sessionId: string, content: string, files?: Array<{ uri: string; name?: string }>) =>
-      engine.sendMessage(sessionId, content, files)
+    async (_e, sessionId: string, content: string, files?: Array<{ uri: string; name?: string }>) => {
+      // Вариант А: обычный режим без аккаунта Milutti и без собственного ключа
+      // ProxyAPI не должен получать ответы встроенных бесплатных моделей CLI.
+      const s = await loadSettings()
+      const proOwner = s.vipMode && isSuperAdminActive()
+      const hasOwnKey = Boolean((s.apiKeys.proxyapi ?? '').trim())
+      if (!proOwner && !accountToken && !hasOwnKey) {
+        throw new Error('Войди в аккаунт Milutti, чтобы начать чат — кнопка «Войти» внизу сайдбара.')
+      }
+      return engine.sendMessage(sessionId, content, files)
+    }
   )
   ipcMain.handle(IPC.SessionInterrupt, (_e, sessionId: string) =>
     engine.interruptSession(sessionId)

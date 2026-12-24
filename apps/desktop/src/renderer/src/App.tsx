@@ -1999,6 +1999,22 @@ function App(): React.ReactElement {
       return
     }
 
+    // Вариант А: без аккаунта Milutti обычный режим не отправляет сообщения —
+    // иначе встроенный CLI ответил бы бесплатной моделью мимо биллинга.
+    const proOwner = settings.vipMode && isSuperAdmin
+    const hasOwnKey = Boolean((settings.apiKeys.proxyapi ?? '').trim())
+    if (!proOwner && !hasOwnKey) {
+      const account = await api.accountStatus().catch(() => ({ state: 'signed-out' as const }))
+      if (account.state !== 'signed-in') {
+        appendSystemNotice(
+          setChat,
+          'media',
+          'Войди в аккаунт Milutti, чтобы начать чат — кнопка «Войти» внизу сайдбара.'
+        )
+        return
+      }
+    }
+
     const key = makeLocalKey()
     if (busyBySessionRef.current[activeId]) {
       // #6: сообщение остаётся видимым в ленте с пометкой «в очереди».
