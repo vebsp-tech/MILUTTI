@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   PROVIDER_INFO,
   defaultModelForProvider,
+  isFreeModel,
   isPreferredModel,
   sortPreferredModels
 } from '../packages/shared/src/index'
@@ -17,11 +18,22 @@ describe('приоритетные модели', () => {
     expect(isPreferredModel('proxyapi', 'proxyapi/deepseek/deepseek-v4.1-flash')).toBe(false)
   })
 
-  it('бесплатный Big Pickle доступен в PRO без ключа', () => {
-    expect(PROVIDER_INFO.opencode.envKey).toBe('')
-    expect(PROVIDER_INFO.opencode.models).toEqual(['opencode/big-pickle'])
+  it('все чатовые модели OpenCode есть в каталоге, бесплатные идут первыми', () => {
+    expect(PROVIDER_INFO.opencode.envKey).toBe('OPENCODE_API_KEY')
+    expect(PROVIDER_INFO.opencode.models.length).toBeGreaterThan(90)
+    expect(PROVIDER_INFO.opencode.models[0]).toBe('opencode/big-pickle')
+    expect(PROVIDER_INFO.opencode.models.slice(0, 9).every((m) => isFreeModel('opencode', m))).toBe(true)
+    expect(PROVIDER_INFO.opencode.models).toContain('opencode/hy4-flash-free')
+    expect(PROVIDER_INFO.opencode.models).toContain('opencode/gpt-5.4')
     expect(defaultModelForProvider('opencode')).toBe('opencode/big-pickle')
+  })
+
+  it('бесплатные модели OpenCode не требуют ключ, платные требуют', () => {
+    expect(isFreeModel('opencode', 'opencode/big-pickle')).toBe(true)
+    expect(isFreeModel('opencode', 'opencode/hy4-flash-free')).toBe(true)
+    expect(isFreeModel('opencode', 'opencode/gpt-5.4')).toBe(false)
     expect(isPreferredModel('opencode', 'opencode/big-pickle')).toBe(true)
+    expect(isPreferredModel('opencode', 'opencode/gpt-5.4')).toBe(false)
   })
 
   it('подсвечивает бесплатные модели OpenRouter', () => {

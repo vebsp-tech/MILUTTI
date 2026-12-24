@@ -552,8 +552,8 @@ const PROVIDER_ENV: Record<ProviderId, string> = {
   google: 'GOOGLE_API_KEY',
   openai: 'OPENAI_API_KEY',
   proxyapi: 'PROXYAPI_API_KEY',
-  // Встроенные бесплатные модели OpenCode работают без ключа.
-  opencode: ''
+  // Бесплатные модели OpenCode работают без ключа, платные — с ключом Console.
+  opencode: 'OPENCODE_API_KEY'
 }
 
 export interface ProviderMeta {
@@ -659,13 +659,117 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderMeta> = {
   },
   opencode: {
     label: 'OpenCode',
-    envKey: '',
+    envKey: 'OPENCODE_API_KEY',
     npm: '@ai-sdk/openai-compatible',
     baseURL: 'https://opencode.ai/inference/openai/v1',
-    models: ['opencode/big-pickle'],
+    models: [
+      'opencode/big-pickle',
+      'opencode/deepseek-v4.1-flash-free',
+      'opencode/flint-v1.1-free',
+      'opencode/hy4-flash-free',
+      'opencode/iceman-free',
+      'opencode/mimo-v2.6-flash-free',
+      'opencode/muse-ember-1.1-free',
+      'opencode/nemotron-3.5-lightning-free',
+      'opencode/nemotron-3.5-super-vl-free',
+      'opencode/amazon-ergo-1.0',
+      'opencode/claude-fable-5',
+      'opencode/claude-fable-5-1',
+      'opencode/claude-fable-5-2',
+      'opencode/claude-haiku-4-5',
+      'opencode/claude-haiku-5-5',
+      'opencode/claude-opus-4-5',
+      'opencode/claude-opus-4-6',
+      'opencode/claude-opus-4-7',
+      'opencode/claude-opus-4-8',
+      'opencode/claude-opus-5',
+      'opencode/claude-opus-5-5',
+      'opencode/claude-opus-5-6',
+      'opencode/claude-sonnet-4-6',
+      'opencode/claude-sonnet-5',
+      'opencode/claude-sonnet-5-5',
+      'opencode/claude-sonnet-5-6',
+      'opencode/deepseek-v4.1-flash',
+      'opencode/deepseek-v4.1-flash-fast',
+      'opencode/deepseek-v4.1-flash-ultra-fast',
+      'opencode/deepseek-v4-pro',
+      'opencode/gemini-3.5-flash',
+      'opencode/gemini-3.5-flash-lite',
+      'opencode/gemini-3.6-flash',
+      'opencode/gemini-3.7-flash',
+      'opencode/gemini-3.8-flash',
+      'opencode/gemini-4-argon',
+      'opencode/gemini-4-carbon',
+      'opencode/gemini-4-hydrogen',
+      'opencode/gemini-4-neon',
+      'opencode/gemini-helium',
+      'opencode/glm-5.3',
+      'opencode/glm-5.3-fast',
+      'opencode/glm-5.3-flash',
+      'opencode/gpt-5',
+      'opencode/gpt-5.1',
+      'opencode/gpt-5.1-codex',
+      'opencode/gpt-5.1-codex-max',
+      'opencode/gpt-5.1-codex-mini',
+      'opencode/gpt-5.2',
+      'opencode/gpt-5.2-codex',
+      'opencode/gpt-5.3-codex',
+      'opencode/gpt-5.3-codex-spark',
+      'opencode/gpt-5.4',
+      'opencode/gpt-5.4-mini',
+      'opencode/gpt-5.4-nano',
+      'opencode/gpt-5.4-pro',
+      'opencode/gpt-5.5',
+      'opencode/gpt-5.5-pro',
+      'opencode/gpt-5.6-luna',
+      'opencode/gpt-5.6-sol',
+      'opencode/gpt-5.6-terra',
+      'opencode/gpt-5-codex',
+      'opencode/gpt-6.1-sol',
+      'opencode/gpt-6.2-astra',
+      'opencode/gpt-6.2-sol',
+      'opencode/gpt-6.3-astra',
+      'opencode/gpt-6-astra',
+      'opencode/gpt-6-luna',
+      'opencode/gpt-6-sol',
+      'opencode/grok-4.5',
+      'opencode/grok-4.6',
+      'opencode/grok-4.7',
+      'opencode/grok-build-0.1',
+      'opencode/hy4',
+      'opencode/kimi-k3',
+      'opencode/kimi-k3.1-pro',
+      'opencode/kimi-k3.1-pro-fast',
+      'opencode/minimax-m2.5',
+      'opencode/minimax-m2.7',
+      'opencode/minimax-m3',
+      'opencode/minimax-m3.1-flash',
+      'opencode/mistral-large-4',
+      'opencode/muse-ember-1.0',
+      'opencode/muse-ember-1.1',
+      'opencode/muse-spark-1.2',
+      'opencode/muse-spark-1.3',
+      'opencode/muse-wonder-1.0',
+      'opencode/nemotron-3.5-super-vl',
+      'opencode/qwen3.5-plus',
+      'opencode/qwen3.6-plus',
+      'opencode/qwen3.8-flash',
+      'opencode/qwen3.8-max',
+      'opencode/qwen3.8-omni-flash'
+    ],
     chainModel: 'opencode/big-pickle',
-    hint: 'Бесплатная встроенная модель Big Pickle — без ключа и без VPN. Контекст 200K.'
+    keysUrl: 'https://opencode.ai/console',
+    hint: 'Бесплатные модели (Big Pickle, hy4-flash-free и др.) работают без ключа. Платные модели OpenCode требуют ключ Console — оплата напрямую OpenCode.'
   }
+}
+
+/** Бесплатная модель OpenCode: работает без ключа и без аккаунта. */
+export function isFreeModel(provider: ProviderId, model: string): boolean {
+  if (provider === 'openrouter') return model.toLowerCase().includes(':free')
+  if (provider === 'proxyapi') return model === PROVIDER_INFO.proxyapi.chainModel
+  if (provider !== 'opencode') return false
+  const id = model.slice(model.indexOf('/') + 1)
+  return id === 'big-pickle' || id.endsWith('-free')
 }
 
 /** Модель провайдера по умолчанию: для Milutti это всегда hy4-flash. */
@@ -680,7 +784,7 @@ export function defaultModelForProvider(id: ProviderId): string {
  */
 export function isPreferredModel(provider: ProviderId, model: string): boolean {
   if (provider === 'proxyapi') return model === PROVIDER_INFO.proxyapi.chainModel
-  if (provider === 'opencode') return true
+  if (provider === 'opencode') return isFreeModel(provider, model)
   if (provider === 'openrouter') return model.toLowerCase().includes(':free')
   return false
 }

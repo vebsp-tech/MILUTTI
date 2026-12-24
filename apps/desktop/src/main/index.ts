@@ -918,10 +918,13 @@ app.whenReady().then(async () => {
         signal: AbortSignal.timeout(20000)
       })
       if (!res.ok) return { ok: false, models: [], error: `HTTP ${res.status}` }
-      const data = (await res.json()) as { data?: Array<{ id?: string }> }
+      const data = (await res.json()) as { data?: Array<{ id?: string; type?: string }> }
       const models = (data.data ?? [])
-        .map((m) => m?.id)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .filter((m) => provider !== 'opencode' || m?.type === 'chat')
+        .map((m) => provider === 'opencode' ? `opencode/${m?.id ?? ''}` : m?.id)
+        .filter((id): id is string =>
+          typeof id === 'string' && id.length > 0 &&
+          (provider !== 'opencode' || id.startsWith('opencode/')))
         .sort()
       return { ok: true, models }
     } catch (err) {

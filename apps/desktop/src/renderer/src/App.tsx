@@ -7,6 +7,7 @@ import {
   BANNER_INTEGRATE_MODEL,
   BANNER_INTEGRATE_QUALITIES,
   defaultModelForProvider,
+  isFreeModel,
   parseBannerSize,
   assessComplexity,
   type AppSettings,
@@ -1193,12 +1194,15 @@ function App(): React.ReactElement {
       return false
     }
     const key = (settings.apiKeys[provider] ?? '').trim()
-    // Встроенные бесплатные модели (opencode/big-pickle) работают без ключа.
-    if (!key && PROVIDER_INFO[provider].envKey !== '') {
+    // Бесплатные модели OpenCode (big-pickle, *-free) работают без ключа.
+    // Платные модели OpenCode требуют ключ Console — оплата напрямую OpenCode.
+    if (!key && PROVIDER_INFO[provider].envKey !== '' && !isFreeModel(provider, model)) {
       appendSystemNotice(
         setChat,
         'media',
-        `У провайдера «${PROVIDER_INFO[provider].label}» нет ключа — добавь его в Настройках.`
+        provider === 'opencode'
+          ? 'Для платной модели OpenCode нужен ключ Console — добавь его в Настройках.'
+          : `У провайдера «${PROVIDER_INFO[provider].label}» нет ключа — добавь его в Настройках.`
       )
       return false
     }
