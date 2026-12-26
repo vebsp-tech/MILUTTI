@@ -12,6 +12,7 @@ import {
   FONT_OPTIONS,
   FALLBACK_CHAIN,
   PROVIDER_INFO,
+  SOCIAL_NETWORKS,
   buildFallbackChain,
   adminFallbackChain,
   defaultModelForProvider,
@@ -23,6 +24,7 @@ import {
    type ModelsFetchResult,
   type ProjectInfo,
   type ProviderId,
+  type SocialNetworkId,
   type SettingsSaveResult,
   type QuestionEvent,
   type MediaImageRequest,
@@ -335,8 +337,13 @@ function isSuperAdminActive(): boolean {
 }
 
 function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
-  const parsedProvider: ProviderId =
-    raw?.provider && raw.provider in PROVIDER_INFO ? raw.provider : DEFAULT_SETTINGS.provider
+  // Старые сохранённые бесплатные модели больше не дефолт: переводим их
+  // на hy4-flash. Сам провайдер OpenCode остаётся доступным в списке.
+  const legacyFreeModel =
+    typeof raw?.model === 'string' && isFreeModel('opencode', raw.model.trim())
+  const parsedProvider: ProviderId = legacyFreeModel
+    ? 'proxyapi'
+    : raw?.provider && raw.provider in PROVIDER_INFO ? raw.provider : DEFAULT_SETTINGS.provider
   // Даже если кто-то вручную написал vipMode в settings.json — без маркера
   // суперадмина он игнорируется, биллинг Milutti остаётся включённым.
   const vipMode = raw?.vipMode === true && isSuperAdminActive()
@@ -362,12 +369,22 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
     const envName = PROVIDER_INFO[id].envKey
     if (!storedKeys[id] && process.env[envName]) storedKeys[id] = process.env[envName] as string
   }
+  const socialKeys: Partial<Record<SocialNetworkId, string>> = {}
+  const rawSocial = raw?.socialKeys
+  if (rawSocial && typeof rawSocial === 'object') {
+    for (const id of Object.keys(SOCIAL_NETWORKS) as SocialNetworkId[]) {
+      const k = rawSocial[id]
+      if (typeof k === 'string' && k.trim()) socialKeys[id] = k.trim()
+    }
+  }
   const model =
     billing === 'paid' && !vipMode
       ? PROVIDER_INFO.proxyapi.chainModel ?? PROVIDER_INFO.proxyapi.models[0]
-      : typeof raw?.model === 'string' && raw.model.trim()
-        ? raw.model.trim()
-        : meta.models[0] ?? DEFAULT_SETTINGS.model
+      : legacyFreeModel
+        ? PROVIDER_INFO.proxyapi.chainModel ?? DEFAULT_SETTINGS.model
+        : typeof raw?.model === 'string' && raw.model.trim()
+          ? raw.model.trim()
+          : defaultModelForProvider(provider)
   // Прокси — только PRO-режим; в обычном трафик идёт напрямую через Milutti.
   const proxyUrl = vipMode && typeof raw?.proxyUrl === 'string' ? raw.proxyUrl.trim() : ''
   const launchOnStartup = raw?.launchOnStartup === true
@@ -399,10 +416,11 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
       fontFamily,
       fontSize,
       apiKeys: storedKeys,
+      socialKeys,
       vipMode
     }
   }
-  return { provider, apiKey: activeKey, model, proxyUrl, billing, automation, launchOnStartup, accentColor, fontFamily, fontSize, apiKeys: storedKeys, vipMode }
+  return { provider, apiKey: activeKey, model, proxyUrl, billing, automation, launchOnStartup, accentColor, fontFamily, fontSize, apiKeys: storedKeys, socialKeys, vipMode }
 }
 
 function applyLaunchOnStartup(enabled: boolean): void {
@@ -520,7 +538,12 @@ async function renameProject(id: string, name: string): Promise<ProjectInfo | nu
 
 function engineOptionsFromSettings(s: AppSettings): Parameters<OpencodeEngine['start']>[0] {
   const meta = PROVIDER_INFO[s.provider]
-  const opts: Parameters<OpencodeEngine['start']>[0] = { cwd: process.cwd() }
+  const opts: Parameters<OpencodeEngine['start']>[0] = {
+    cwd: process.cwd(),
+    // OpenCode грузит `instructions` как пути к файлам, поэтому правила
+    // MILUTTI записываются в реальный файл рядом с настройками приложения.
+    instructionsFile: join(app.getPath('userData'), 'MILUTTI-INSTRUCTIONS.md')
+  }
   const providers: Parameters<OpencodeEngine['start']>[0]['providers'] = []
   const seen = new Set<ProviderId>()
   const push = (id: ProviderId, key: string): void => {

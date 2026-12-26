@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_SETTINGS,
   PROVIDER_INFO,
+  SOCIAL_NETWORKS,
   adminFallbackChain,
   defaultModelForProvider,
   isFreeModel,
@@ -26,7 +28,26 @@ describe('приоритетные модели', () => {
     expect(PROVIDER_INFO.opencode.models.slice(0, 9).every((m) => isFreeModel('opencode', m))).toBe(true)
     expect(PROVIDER_INFO.opencode.models).toContain('opencode/hy4-flash-free')
     expect(PROVIDER_INFO.opencode.models).toContain('opencode/gpt-5.4')
-    expect(defaultModelForProvider('opencode')).toBe('opencode/hy4-flash-free')
+    expect(defaultModelForProvider('opencode')).toBe('proxyapi/tencent/hy4-flash')
+  })
+
+  it('дефолт приложения — hy4-flash через Milutti', () => {
+    expect(DEFAULT_SETTINGS.provider).toBe('proxyapi')
+    expect(DEFAULT_SETTINGS.model).toBe('proxyapi/tencent/hy4-flash')
+  })
+
+  it('Гигачат и ЯндексGPT доступны в списке провайдеров', () => {
+    expect(PROVIDER_INFO.gigachat.label).toBe('Гигачат')
+    expect(PROVIDER_INFO.yandexgpt.label).toBe('ЯндексGPT')
+    expect(defaultModelForProvider('gigachat')).toBe('gigachat/GigaChat-2')
+    expect(defaultModelForProvider('yandexgpt')).toBe('yandexgpt/yandexgpt/latest')
+  })
+
+  it('соцсети для контент-завода есть в настройках', () => {
+    expect(SOCIAL_NETWORKS.telegram.label).toBe('Telegram')
+    expect(SOCIAL_NETWORKS.vk.label).toBe('ВКонтакте')
+    expect(Object.keys(SOCIAL_NETWORKS).length).toBeGreaterThan(20)
+    expect(DEFAULT_SETTINGS.socialKeys).toEqual({})
   })
 
   it('бесплатные модели OpenCode не требуют ключ, платные требуют', () => {
@@ -42,14 +63,8 @@ describe('приоритетные модели', () => {
     expect(isPreferredModel('openrouter', 'openrouter/anthropic/claude-sonnet-4.5')).toBe(false)
   })
 
-  it('цепочка суперадмина: три бесплатные 1M-модели, затем платный слой', () => {
-    expect(adminFallbackChain()).toEqual([
-      'opencode/hy4-flash-free',
-      'opencode/nemotron-3.5-super-vl-free',
-      'opencode/muse-ember-1.1-free',
-      'proxyapi/tencent/hy4-flash'
-    ])
-    expect(adminFallbackChain().slice(0, 3).every((m) => isFreeModel('opencode', m))).toBe(true)
+  it('цепочка суперадмина: только hy4-flash, без бесплатных моделей по умолчанию', () => {
+    expect(adminFallbackChain()).toEqual(['proxyapi/tencent/hy4-flash'])
   })
 
   it('ставит подсвеченные модели первыми без потери остальных', () => {

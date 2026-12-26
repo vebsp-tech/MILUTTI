@@ -3,18 +3,38 @@ import { useEffect, useState } from 'react'
 import {
   DEFAULT_SETTINGS,
   PROVIDER_INFO,
+  PROVIDER_LOGOS,
+  SOCIAL_LOGOS,
+  SOCIAL_NETWORKS,
   isPreferredModel,
   sortPreferredModels,
   type AppSettings,
   type EngineStatus,
-  type ProviderId
+  type IpcApi,
+  type ProviderId,
+  type SocialNetworkId
 } from '@milutti/shared'
+import { BrandLogo } from './BrandLogo'
 import { IconBack } from './Icons'
 import type { Palette } from '../lib/theme'
 import { startupLabel } from '../lib/uiFormat'
 
+const SETTINGS_TAB_KEY = 'milutti-settings-tab'
+type SettingsTab = 'general' | 'providers' | 'social'
+
+function initialTab(): SettingsTab {
+  try {
+    const value = localStorage.getItem(SETTINGS_TAB_KEY)
+    if (value === 'general' || value === 'providers' || value === 'social') return value
+  } catch {
+    /* хранилище недоступно — начинаем с первой вкладки */
+  }
+  return 'general'
+}
+
 export function SettingsView({
   c,
+  api,
   fontOptions,
   draft,
   saved,
@@ -31,6 +51,7 @@ export function SettingsView({
   onBack
 }: {
   c: Palette
+  api: IpcApi
   fontOptions: Array<{ value: string; label: string }>
   draft: AppSettings
   saved: AppSettings
@@ -47,6 +68,15 @@ export function SettingsView({
   onBack: () => void
 }): ReactElement {
   const meta = PROVIDER_INFO[draft.provider]
+  const [tab, setTabState] = useState<SettingsTab>(initialTab)
+  const setTab = (next: SettingsTab): void => {
+    setTabState(next)
+    try {
+      localStorage.setItem(SETTINGS_TAB_KEY, next)
+    } catch {
+      /* вкладка просто не запомнится */
+    }
+  }
   const [models, setModels] = useState<string[]>([])
   const [modelsError, setModelsError] = useState('')
   // Список моделей принадлежит конкретному провайдеру: при смене провайдера
@@ -68,7 +98,8 @@ export function SettingsView({
     draft.accentColor !== saved.accentColor ||
     draft.fontFamily !== saved.fontFamily ||
     draft.fontSize !== saved.fontSize ||
-    JSON.stringify(draft.apiKeys) !== JSON.stringify(saved.apiKeys)
+    JSON.stringify(draft.apiKeys) !== JSON.stringify(saved.apiKeys) ||
+    JSON.stringify(draft.socialKeys) !== JSON.stringify(saved.socialKeys)
   const apiKeyNeeded = pro && meta.envKey !== ''
 
   const fieldStyle: CSSProperties = {
@@ -132,8 +163,36 @@ export function SettingsView({
         </span>
       </header>
 
+      <div style={{ display: 'flex', gap: 4, padding: '10px 20px 0', borderBottom: `1px solid ${c.border}` }}>
+        {([
+          ['general', 'Общие'],
+          ['providers', 'Провайдеры LLM'],
+          ['social', 'Соцсети']
+        ] as const).map(([id, label]) => (
+          <button
+            key={id}
+            onClick={() => setTab(id)}
+            style={{
+              padding: '8px 14px',
+              borderRadius: '8px 8px 0 0',
+              border: 'none',
+              borderBottom: `2px solid ${tab === id ? c.accent : 'transparent'}`,
+              background: tab === id ? c.sidebarBg : 'transparent',
+              color: tab === id ? c.text : c.textSecondary,
+              fontSize: 13,
+              fontWeight: tab === id ? 600 : 400,
+              cursor: 'pointer',
+              fontFamily: 'inherit'
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <div style={{ flex: 1, overflowY: 'auto' }}>
         <div style={{ maxWidth: 680, margin: '0 auto', padding: '24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {tab === 'general' && (<>
           <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>Оформление</span>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -202,6 +261,9 @@ export function SettingsView({
             </section>
           )}
 
+          </>)}
+
+          {tab === 'providers' && (<>
           {pro && (
           <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>Провайдер LLM</span>
@@ -229,6 +291,7 @@ export function SettingsView({
                       fontFamily: 'inherit'
                     }}
                   >
+                    <BrandLogo slug={PROVIDER_LOGOS[id]} label={info.label} api={api} size={22} />
                     <span
                       style={{
                         width: 14,
@@ -379,6 +442,9 @@ export function SettingsView({
           </section>
           )}
 
+          </>)}
+
+          {tab === 'general' && (<>
           <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <button
               onClick={onTestSound}
@@ -398,6 +464,9 @@ export function SettingsView({
             </button>
           </section>
 
+          </>)}
+
+          {tab === 'providers' && (<>
           {apiKeyNeeded && (
             <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <span style={{ fontSize: 13, fontWeight: 600 }}>
@@ -435,6 +504,9 @@ export function SettingsView({
             </section>
           )}
 
+          </>)}
+
+          {tab === 'general' && (<>
           {pro && (
           <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>Прокси (необязательно)</span>
@@ -505,6 +577,49 @@ export function SettingsView({
               </span>
             </div>
           </section>
+
+          </>)}
+
+          {tab === 'social' && (
+          <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>Соцсети для контент-завода</span>
+            <span style={{ fontSize: 12, color: c.textSecondary }}>
+              Ключи хранятся локально и пока не используются для публикации — только заготавливаются.
+            </span>
+            {(Object.keys(SOCIAL_NETWORKS) as SocialNetworkId[]).map((id) => {
+              const info = SOCIAL_NETWORKS[id]
+              return (
+                <div key={id} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 12px', borderRadius: 10, border: `1px solid ${c.border}` }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <BrandLogo slug={SOCIAL_LOGOS[id]} label={info.label} api={api} size={20} />
+                      <span style={{ fontSize: 13, fontWeight: 600 }}>{info.label}</span>
+                    </span>
+                    {info.keysUrl && (
+                      <span
+                        onClick={() => window.open(info.keysUrl, '_blank', 'noopener')}
+                        style={{ fontSize: 11, color: c.accent, textDecoration: 'underline', cursor: 'pointer' }}
+                      >
+                        Где взять ключ →
+                      </span>
+                    )}
+                  </div>
+                  <span style={{ fontSize: 11, color: c.textSecondary }}>{info.hint}</span>
+                  <input
+                    type="password"
+                    value={draft.socialKeys?.[id] ?? ''}
+                    onChange={(e) => onDraftChange({
+                      ...draft,
+                      socialKeys: { ...(draft.socialKeys ?? {}), [id]: e.target.value }
+                    })}
+                    placeholder="Ключ или токен"
+                    style={fieldStyle}
+                  />
+                </div>
+              )
+            })}
+          </section>
+          )}
 
           {notice && (
             <div

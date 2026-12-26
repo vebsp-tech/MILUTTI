@@ -506,6 +506,94 @@ export type ProviderId =
   | 'openai'
   | 'proxyapi'
   | 'opencode'
+  | 'gigachat'
+  | 'yandexgpt'
+
+/** Соцсети, для которых храним ключи будущего контент-завода. */
+export type SocialNetworkId =
+  | 'telegram'
+  | 'vk'
+  | 'ok'
+  | 'youtube'
+  | 'zen'
+  | 'tiktok'
+  | 'instagram'
+  | 'facebook'
+  | 'x'
+  | 'linkedin'
+  | 'reddit'
+  | 'pinterest'
+  | 'medium'
+  | 'substack'
+  | 'discord'
+  | 'slack'
+  | 'twitch'
+  | 'mastodon'
+  | 'bluesky'
+  | 'threads'
+  | 'whatsapp'
+  | 'signal'
+  | 'viber'
+  | 'snapchat'
+
+export interface SocialNetworkMeta {
+  label: string
+  hint: string
+  keysUrl?: string
+}
+
+export const SOCIAL_NETWORKS: Record<SocialNetworkId, SocialNetworkMeta> = {
+  telegram: { label: 'Telegram', hint: 'Токен бота от BotFather', keysUrl: 'https://t.me/BotFather' },
+  vk: { label: 'ВКонтакте', hint: 'Токен сообщества или пользователя', keysUrl: 'https://vk.com/dev/access_token' },
+  ok: { label: 'Одноклассники', hint: 'Токен приложения', keysUrl: 'https://apiok.ru/dev/' },
+  youtube: { label: 'YouTube', hint: 'OAuth-клиент или API-ключ', keysUrl: 'https://console.cloud.google.com/apis/credentials' },
+  zen: { label: 'Дзен', hint: 'Токен для публикации', keysUrl: 'https://dzen.ru/' },
+  tiktok: { label: 'TikTok', hint: 'Access token', keysUrl: 'https://developers.tiktok.com/' },
+  instagram: { label: 'Instagram', hint: 'Токен Graph API', keysUrl: 'https://developers.facebook.com/docs/instagram-api/' },
+  facebook: { label: 'Facebook', hint: 'Токен страницы', keysUrl: 'https://developers.facebook.com/' },
+  x: { label: 'X (Twitter)', hint: 'Bearer token', keysUrl: 'https://developer.x.com/' },
+  linkedin: { label: 'LinkedIn', hint: 'OAuth-токен', keysUrl: 'https://www.linkedin.com/developers/' },
+  reddit: { label: 'Reddit', hint: 'Client ID и secret', keysUrl: 'https://www.reddit.com/prefs/apps' },
+  pinterest: { label: 'Pinterest', hint: 'Access token', keysUrl: 'https://developers.pinterest.com/' },
+  medium: { label: 'Medium', hint: 'Integration token', keysUrl: 'https://medium.com/me/settings' },
+  substack: { label: 'Substack', hint: 'API-ключ', keysUrl: 'https://substack.com/' },
+  discord: { label: 'Discord', hint: 'Токен бота', keysUrl: 'https://discord.com/developers/applications' },
+  slack: { label: 'Slack', hint: 'Токен бота', keysUrl: 'https://api.slack.com/apps' },
+  twitch: { label: 'Twitch', hint: 'OAuth-токен', keysUrl: 'https://dev.twitch.tv/console' },
+  mastodon: { label: 'Mastodon', hint: 'Access token', keysUrl: 'https://docs.joinmastodon.org/' },
+  bluesky: { label: 'Bluesky', hint: 'Пароль приложения', keysUrl: 'https://bsky.app/settings/app-passwords' },
+  threads: { label: 'Threads', hint: 'Access token', keysUrl: 'https://developers.facebook.com/docs/threads/' },
+  whatsapp: { label: 'WhatsApp', hint: 'Токен Cloud API', keysUrl: 'https://developers.facebook.com/docs/whatsapp/' },
+  signal: { label: 'Signal', hint: 'Нужен отдельный мост', keysUrl: 'https://signal.org/' },
+  viber: { label: 'Viber', hint: 'Токен бота', keysUrl: 'https://developers.viber.com/' },
+  snapchat: { label: 'Snapchat', hint: 'Access token', keysUrl: 'https://developers.snap.com/' }
+}
+
+/** Слаги логотипов соцсетей из Simple Icons (подтягиваются через mediaFetch). */
+export const SOCIAL_LOGOS: Partial<Record<SocialNetworkId, string>> = {
+  telegram: 'telegram',
+  vk: 'vk',
+  youtube: 'youtube',
+  tiktok: 'tiktok',
+  instagram: 'instagram',
+  facebook: 'facebook',
+  x: 'x',
+  linkedin: 'linkedin',
+  reddit: 'reddit',
+  pinterest: 'pinterest',
+  medium: 'medium',
+  substack: 'substack',
+  discord: 'discord',
+  slack: 'slack',
+  twitch: 'twitch',
+  mastodon: 'mastodon',
+  bluesky: 'bluesky',
+  threads: 'threads',
+  whatsapp: 'whatsapp',
+  signal: 'signal',
+  viber: 'viber',
+  snapchat: 'snapchat'
+}
 
 /** Единственный рабочий режим: всё через Milutti, оплата с баланса пользователя. */
 export type BillingMode = 'paid'
@@ -543,7 +631,9 @@ const PROVIDER_NPM: Record<ProviderId, string | undefined> = {
   google: '@ai-sdk/google',
   openai: '@ai-sdk/openai',
   proxyapi: '@ai-sdk/openai-compatible',
-  opencode: '@ai-sdk/openai-compatible'
+  opencode: '@ai-sdk/openai-compatible',
+  gigachat: '@ai-sdk/openai-compatible',
+  yandexgpt: '@ai-sdk/openai-compatible'
 }
 
 const PROVIDER_ENV: Record<ProviderId, string> = {
@@ -555,7 +645,9 @@ const PROVIDER_ENV: Record<ProviderId, string> = {
   openai: 'OPENAI_API_KEY',
   proxyapi: 'PROXYAPI_API_KEY',
   // Бесплатные модели OpenCode работают без ключа, платные — с ключом Console.
-  opencode: 'OPENCODE_API_KEY'
+  opencode: 'OPENCODE_API_KEY',
+  gigachat: 'GIGACHAT_API_KEY',
+  yandexgpt: 'YANDEXGPT_API_KEY'
 }
 
 export interface ProviderMeta {
@@ -759,11 +851,54 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderMeta> = {
       'opencode/qwen3.8-max',
       'opencode/qwen3.8-omni-flash'
     ],
-    // По умолчанию берём бесплатную модель с 1M контекста, а не 200K Big Pickle.
-    chainModel: 'opencode/hy4-flash-free',
+    // По умолчанию везде hy4-flash через Milutti; бесплатные модели
+    // остаются в каталоге, но больше не выбираются автоматически.
+    chainModel: 'proxyapi/tencent/hy4-flash',
     keysUrl: 'https://opencode.ai/console',
     hint: 'Бесплатные модели (Big Pickle, hy4-flash-free и др.) работают без ключа. Платные модели OpenCode требуют ключ Console — оплата напрямую OpenCode.'
+  },
+  gigachat: {
+    label: 'Гигачат',
+    envKey: 'GIGACHAT_API_KEY',
+    npm: '@ai-sdk/openai-compatible',
+    baseURL: 'https://gigachat.devices.sberbank.ru/api/v1',
+    models: [
+      'gigachat/GigaChat-2',
+      'gigachat/GigaChat-2-Pro',
+      'gigachat/GigaChat-2-Max',
+      'gigachat/GigaChat-2-Lite'
+    ],
+    chainModel: 'gigachat/GigaChat-2',
+    keysUrl: 'https://developers.sber.ru/docs/ru/gigachat/quickstart/start-api',
+    hint: 'Авторизация пока не настроена: ключ передаётся как Bearer. OAuth-токен живёт около 30 минут.'
+  },
+  yandexgpt: {
+    label: 'ЯндексGPT',
+    envKey: 'YANDEXGPT_API_KEY',
+    npm: '@ai-sdk/openai-compatible',
+    baseURL: 'https://llm.api.cloud.yandex.net/v1',
+    models: [
+      'yandexgpt/yandexgpt/latest',
+      'yandexgpt/yandexgpt-lite/latest',
+      'yandexgpt/yandexgpt-32k/latest'
+    ],
+    chainModel: 'yandexgpt/yandexgpt/latest',
+    keysUrl: 'https://yandex.cloud/ru/docs/yandexgpt/quickstart',
+    hint: 'Нужен folder ID: укажи модель в формате gpt://folder_id/yandexgpt/latest.'
   }
+}
+
+/** Слаги логотипов провайдеров из Simple Icons (подтягиваются через mediaFetch). */
+export const PROVIDER_LOGOS: Partial<Record<ProviderId, string>> = {
+  groq: 'groq',
+  cerebras: 'cerebras',
+  'github-copilot': 'github',
+  openrouter: 'openrouter',
+  google: 'google',
+  openai: 'openai',
+  opencode: 'opencode',
+  gigachat: 'sber',
+  yandexgpt: 'yandex'
 }
 
 /** Бесплатная модель OpenCode: работает без ключа и без аккаунта. */
@@ -801,22 +936,12 @@ export function sortPreferredModels(provider: ProviderId, models: string[]): str
 
 export const FALLBACK_CHAIN: ProviderId[] = ['groq', 'cerebras', 'github-copilot', 'openrouter', 'google']
 
-/**
- * Суперадмин в PRO: бесплатные модели с контекстом 1M. При отказе переходим
- * по цепочке и только после всех трёх — на платный слой.
- */
-export const FREE_1M_FALLBACK_CHAIN: string[] = [
-  'opencode/hy4-flash-free',
-  'opencode/nemotron-3.5-super-vl-free',
-  'opencode/muse-ember-1.1-free'
-]
-
-/** Последний шаг цепочки суперадмина: платный слой через Milutti. */
+/** Дефолт суперадмина: платный слой через Milutti. */
 export const PAID_FALLBACK_MODEL = 'proxyapi/tencent/hy4-flash'
 
-/** Полная цепочка суперадмина: три бесплатные модели, затем платная. */
+/** Цепочка суперадмина: только hy4-flash, бесплатные модели не навязываются. */
 export function adminFallbackChain(): string[] {
-  return [...FREE_1M_FALLBACK_CHAIN, PAID_FALLBACK_MODEL]
+  return [PAID_FALLBACK_MODEL]
 }
 
 export function buildFallbackChain(available: Partial<Record<ProviderId, string>>): string[] {
@@ -911,6 +1036,8 @@ export interface AppSettings {
   /** Базовый размер шрифта интерфейса в пикселях. */
   fontSize: number
   apiKeys: Partial<Record<ProviderId, string>>
+  /** Ключи соцсетей для будущего контент-завода. */
+  socialKeys: Partial<Record<SocialNetworkId, string>>
   /** PRO-режим: работа напрямую с провайдерами по своим ключам, без биллинга Milutti. */
   vipMode: boolean
 }
@@ -934,9 +1061,9 @@ export const FONT_OPTIONS: Array<{ value: string; label: string }> = [
 ]
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  provider: 'groq',
+  provider: 'proxyapi',
   apiKey: '',
-  model: PROVIDER_INFO.groq.models[0],
+  model: 'proxyapi/tencent/hy4-flash',
   proxyUrl: '',
   billing: 'paid',
   automation: 'auto',
@@ -945,6 +1072,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   fontFamily: 'system-ui, sans-serif',
   fontSize: 14,
   apiKeys: {},
+  socialKeys: {},
   vipMode: false
 }
 

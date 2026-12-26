@@ -601,7 +601,8 @@ function App(): React.ReactElement {
       }
       let saved: AppSettings | null = null
       try {
-        const s = await api.settingsGet()
+        const rawSettings = await api.settingsGet()
+        const s = { ...rawSettings, socialKeys: rawSettings.socialKeys ?? {} }
         setSettings(s)
         setSettingsDraft(s)
         setBilling(s.billing ?? DEFAULT_SETTINGS.billing)
@@ -1133,7 +1134,8 @@ function App(): React.ReactElement {
     if (view !== 'settings' || settingsLoaded) return
     void (async () => {
       try {
-        const s = await api.settingsGet()
+        const rawSettings = await api.settingsGet()
+        const s = { ...rawSettings, socialKeys: rawSettings.socialKeys ?? {} }
         setSettings(s)
         setSettingsDraft(s)
       } catch {
@@ -2201,7 +2203,7 @@ function App(): React.ReactElement {
 
   const chatSearchNorm = chatSearch.trim().toLowerCase()
   const filteredSessions = chatSearchNorm
-    ? sessions.filter((s) => s.title.toLowerCase().includes(chatSearchNorm))
+    ? sessions.filter((s) => String(s.title ?? '').toLowerCase().includes(chatSearchNorm))
     : sessions
 
   /** Выгружает текущую переписку в файл Markdown. */
@@ -2647,6 +2649,7 @@ function App(): React.ReactElement {
         {view === 'settings' ? (
           <SettingsView
             c={c}
+            api={api}
             fontOptions={fontOptions}
             draft={settingsDraft}
             saved={settings}
@@ -2885,7 +2888,7 @@ function App(): React.ReactElement {
                         {entry.attachments && entry.attachments.length > 0 && (
                           <AttachmentStrip attachments={entry.attachments} c={c} />
                         )}
-                        <RichText text={entry.content || '…'} onOpenUrl={openInBrowser} linkColor={c.accent} api={api} />
+                        <RichText text={entry.content || '…'} onOpenUrl={openInBrowser} linkColor={c.accent} api={api} palette={c} />
                       </div>
                       {entry.queued && (
                         <span
@@ -2934,7 +2937,7 @@ function App(): React.ReactElement {
                       whiteSpace: 'pre-wrap'
                     }}
                   >
-                    <RichText text={entry.content} onOpenUrl={openInBrowser} linkColor={c.accent} api={api} />
+                    <RichText text={entry.content} onOpenUrl={openInBrowser} linkColor={c.accent} api={api} palette={c} />
                     {timeLine}
                   </div>
                 )
@@ -2993,6 +2996,7 @@ function App(): React.ReactElement {
                         onOpenUrl={openInBrowser}
                         linkColor={c.accent}
                         api={api}
+                        palette={c}
                         style={{ whiteSpace: 'pre-wrap' }}
                       />
                     )

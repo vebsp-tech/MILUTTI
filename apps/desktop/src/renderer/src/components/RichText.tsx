@@ -1,11 +1,14 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { IpcApi } from '@milutti/shared'
+import type { Palette } from '../lib/theme'
 
 // Не захватываем группы: String.split() вернёт их отдельными кусками,
 // и alt/src полезли бы в ленту лишним текстом под картинкой.
 // Жадные [^\]]* / [^)]* нужны, чтобы пути с пробелами и кириллицей
 // попадали целиком, иначе «картинка пытается пробиться» битым alt.
-const CHUNK_RE = /(?:!\[[^\]]*\]\([^)]*\))|(?:https?:\/\/[^\s<>"']+)/g
+// Блок кода идёт ПЕРВЫМ: иначе URL внутри ``` превратятся в ссылки.
+const CHUNK_RE = /(?:```[^\n`]*\r?\n[\s\S]*?```)|(?:!\[[^\]]*\]\([^)]*\))|(?:https?:\/\/[^\s<>"'`]+)/g
+const FENCE_RE = /^```([^\n`]*)\r?\n([\s\S]*?)```$/
 
 interface RichTextProps {
   text: string
@@ -14,6 +17,8 @@ interface RichTextProps {
   linkColor: string
   /** Нужен, чтобы превратить markdown-картинку в data URL (CSP рендерера). */
   api?: IpcApi
+  /** Палитра для фона блока кода и кнопки копирования. */
+  palette?: Palette
 }
 
 async function resolveImageSource(src: string, api: IpcApi): Promise<string> {
@@ -37,8 +42,26 @@ async function resolveImageSource(src: string, api: IpcApi): Promise<string> {
  * Локальные пути и http(s) подтягиваются через main как data URL — иначе CSP
  * (`img-src 'self' data: blob:`) не даст их показать в ленте.
  */
-export function RichText({ text, onOpenUrl, style, linkColor, api }: RichTextProps): React.ReactElement {
+export function RichText({ text, onOpenUrl, style, linkColor, api, palette }: RichTextProps): React.ReactElement {
   const [resolved, setResolved] = useState<Record<string, string>>({})
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => () => {
+    if (copyTimer.current) clearTimeout(copyTimer.current)
+  }, [])
+
+  async function copyCode(code: string, index: number): Promise<void> {
+    try {
+      if (api) await api.clipboardWrite(code)
+      else await navigator.clipboard.writeText(code)
+      setCopiedIndex(index)
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => setCopiedIndex(null), 1600)
+    } catch {
+      /* буфер недоступен — оставляем код как есть */
+    }
+  }
 
   useEffect(() => {
     if (!api) return
@@ -75,6 +98,51 @@ export function RichText({ text, onOpenUrl, style, linkColor, api }: RichTextPro
     >
       {chunks.map((chunk, i) => {
         if (!chunk) return null
+        const fence = FENCE_RE.exec(chunk)
+        if (fence) {
+          const lang = (fence[1] ?? '').trim()
+          const code = (fence[2] ?? '').replace(/\r?\n$/, '')
+          return (
+            <div key={i} style={{
+              margin: '8px 0',
+              border: `1px solid ${palette?.border ?? '#e6e6e3'}`,
+              borderRadius: 10,
+              background: palette?.sidebarBg ?? '#f7f7f5',
+              overflow: 'hidden'
+            }}>
+              <div style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                padding: '5px 10px',
+                borderBottom: `1px solid ${palette?.border ?? '#e6e6e3'}`
+              }}>
+                <span style={{ fontSize: 11, color: palette?.textSecondary ?? '#8a8a86', fontFamily: 'monospace' }}>
+                  {lang || 'код'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void copyCode(code, i)}
+                  title="Скопировать код"
+                  style={{
+                    border: 'none', background: 'transparent',
+                    color: palette?.textSecondary ?? '#8a8a86',
+                    fontSize: 11, cursor: 'pointer', padding: '2px 4px'
+                  }}
+                >
+                  {copiedIndex === i ? 'Скопировано' : 'Скопировать'}
+                </button>
+              </div>
+              <pre style={{
+                margin: 0, padding: '10px 12px', overflowX: 'auto',
+                fontSize: 12.5, lineHeight: 1.5,
+                whiteSpace: 'pre', wordBreak: 'normal',
+                color: palette?.text ?? '#1f1f1d',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+              }}>
+                <code>{code}</code>
+              </pre>
+            </div>
+          )
+        }
         if (chunk.startsWith('![')) {
           const match = /^!\[([^\]]*)\]\(([^)]*)\)$/.exec(chunk)
           if (!match) return <span key={i}>{chunk}</span>
