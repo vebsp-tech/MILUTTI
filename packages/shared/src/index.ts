@@ -569,30 +569,39 @@ export const SOCIAL_NETWORKS: Record<SocialNetworkId, SocialNetworkMeta> = {
   snapchat: { label: 'Snapchat', hint: 'Access token', keysUrl: 'https://developers.snap.com/' }
 }
 
-/** Слаги логотипов соцсетей из Simple Icons (подтягиваются через mediaFetch). */
+/**
+ * Логотипы соцсетей. Simple Icons CDN отдаёт цветные SVG, но часть брендов
+ * из него исчезла — для них берём SVG с Викисклада. Все URL превращаются
+ * в data URL через mediaFetch, прямой src в рендерере запрещён CSP.
+ */
+const SIMPLE_ICONS_CDN = 'https://cdn.simpleicons.org/'
+const WIKIMEDIA_CDN = 'https://upload.wikimedia.org/wikipedia/commons/'
+
 export const SOCIAL_LOGOS: Partial<Record<SocialNetworkId, string>> = {
-  telegram: 'telegram',
-  vk: 'vk',
-  youtube: 'youtube',
-  tiktok: 'tiktok',
-  instagram: 'instagram',
-  facebook: 'facebook',
-  x: 'x',
-  linkedin: 'linkedin',
-  reddit: 'reddit',
-  pinterest: 'pinterest',
-  medium: 'medium',
-  substack: 'substack',
-  discord: 'discord',
-  slack: 'slack',
-  twitch: 'twitch',
-  mastodon: 'mastodon',
-  bluesky: 'bluesky',
-  threads: 'threads',
-  whatsapp: 'whatsapp',
-  signal: 'signal',
-  viber: 'viber',
-  snapchat: 'snapchat'
+  telegram: `${SIMPLE_ICONS_CDN}telegram`,
+  vk: `${SIMPLE_ICONS_CDN}vk`,
+  ok: `${SIMPLE_ICONS_CDN}odnoklassniki`,
+  youtube: `${SIMPLE_ICONS_CDN}youtube`,
+  zen: `${WIKIMEDIA_CDN}5/59/Zen_logo_2024.svg`,
+  tiktok: `${SIMPLE_ICONS_CDN}tiktok`,
+  instagram: `${SIMPLE_ICONS_CDN}instagram`,
+  facebook: `${SIMPLE_ICONS_CDN}facebook`,
+  x: `${SIMPLE_ICONS_CDN}x`,
+  linkedin: `${WIKIMEDIA_CDN}8/81/LinkedIn_icon.svg`,
+  reddit: `${SIMPLE_ICONS_CDN}reddit`,
+  pinterest: `${SIMPLE_ICONS_CDN}pinterest`,
+  medium: `${SIMPLE_ICONS_CDN}medium`,
+  substack: `${SIMPLE_ICONS_CDN}substack`,
+  discord: `${SIMPLE_ICONS_CDN}discord`,
+  slack: `${WIKIMEDIA_CDN}d/d5/Slack_icon_2019.svg`,
+  twitch: `${SIMPLE_ICONS_CDN}twitch`,
+  mastodon: `${SIMPLE_ICONS_CDN}mastodon`,
+  bluesky: `${SIMPLE_ICONS_CDN}bluesky`,
+  threads: `${SIMPLE_ICONS_CDN}threads`,
+  whatsapp: `${SIMPLE_ICONS_CDN}whatsapp`,
+  signal: `${SIMPLE_ICONS_CDN}signal`,
+  viber: `${SIMPLE_ICONS_CDN}viber`,
+  snapchat: `${SIMPLE_ICONS_CDN}snapchat`
 }
 
 /** Единственный рабочий режим: всё через Milutti, оплата с баланса пользователя. */
@@ -888,17 +897,24 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderMeta> = {
   }
 }
 
-/** Слаги логотипов провайдеров из Simple Icons (подтягиваются через mediaFetch). */
+/**
+ * Логотипы провайдеров. Где Simple Icons CDN не отдаёт иконку, берём
+ * набор LobeHub (версия зафиксирована), Гигачат — с Викисклада,
+ * ProxyAPI — с официального сайта.
+ */
+const LOBE_ICONS_CDN = 'https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.107.0/icons/'
+
 export const PROVIDER_LOGOS: Partial<Record<ProviderId, string>> = {
-  groq: 'groq',
-  cerebras: 'cerebras',
-  'github-copilot': 'github',
-  openrouter: 'openrouter',
-  google: 'google',
-  openai: 'openai',
-  opencode: 'opencode',
-  gigachat: 'sber',
-  yandexgpt: 'yandex'
+  groq: `${LOBE_ICONS_CDN}groq.svg`,
+  cerebras: `${LOBE_ICONS_CDN}cerebras.svg`,
+  'github-copilot': `${SIMPLE_ICONS_CDN}github`,
+  openrouter: `${SIMPLE_ICONS_CDN}openrouter`,
+  google: `${SIMPLE_ICONS_CDN}google`,
+  openai: `${LOBE_ICONS_CDN}openai.svg`,
+  opencode: `${SIMPLE_ICONS_CDN}opencode`,
+  proxyapi: 'https://proxyapi.ru/images/logo.svg',
+  gigachat: 'https://thumb.wikimedia.org/wikipedia/ru/thumb/1/1c/Gigachat_sber_logo.png/120px-Gigachat_sber_logo.png',
+  yandexgpt: `${LOBE_ICONS_CDN}yandex.svg`
 }
 
 /** Бесплатная модель OpenCode: работает без ключа и без аккаунта. */

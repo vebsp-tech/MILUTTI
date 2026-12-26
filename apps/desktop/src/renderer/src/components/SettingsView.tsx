@@ -291,7 +291,13 @@ export function SettingsView({
                       fontFamily: 'inherit'
                     }}
                   >
-                    <BrandLogo slug={PROVIDER_LOGOS[id]} label={info.label} api={api} size={22} />
+                    <BrandLogo
+                      url={PROVIDER_LOGOS[id]}
+                      label={info.label}
+                      api={api}
+                      tint={['groq', 'cerebras', 'openai', 'yandexgpt'].includes(id) ? c.text : undefined}
+                      size={22}
+                    />
                     <span
                       style={{
                         width: 14,
@@ -592,7 +598,7 @@ export function SettingsView({
                 <div key={id} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 12px', borderRadius: 10, border: `1px solid ${c.border}` }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <BrandLogo slug={SOCIAL_LOGOS[id]} label={info.label} api={api} size={20} />
+                      <BrandLogo url={SOCIAL_LOGOS[id]} label={info.label} api={api} size={20} />
                       <span style={{ fontSize: 13, fontWeight: 600 }}>{info.label}</span>
                     </span>
                     {info.keysUrl && (
