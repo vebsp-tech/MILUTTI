@@ -2,6 +2,7 @@ import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
 import { useEffect, useState } from 'react'
 import {
   DEFAULT_SETTINGS,
+  MILUTTI_LOGO,
   PROVIDER_INFO,
   PROVIDER_LOGOS,
   SOCIAL_LOGOS,
@@ -293,6 +294,7 @@ export function SettingsView({
                   >
                     <BrandLogo
                       url={PROVIDER_LOGOS[id]}
+                      src={id === 'proxyapi' ? MILUTTI_LOGO : undefined}
                       label={info.label}
                       api={api}
                       tint={['groq', 'cerebras', 'openai', 'yandexgpt'].includes(id) ? c.text : undefined}

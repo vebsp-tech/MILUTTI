@@ -17,30 +17,33 @@ function tintSvg(dataUrl: string, color?: string): string {
 }
 
 /**
- * Логотип провайдера или соцсети. Внешний src напрямую не работает: CSP
+ * Логотип провайдера или соцсети. Внешние URL не работают напрямую: CSP
  * рендерера разрешает только data:, поэтому картинка тянется через main и
- * превращается в data URL. Если сеть недоступна — показываем букву.
+ * превращается в data URL. Свой логотип можно передать в src — он лежит
+ * в бандле и грузится с 'self'. Если сеть недоступна — показываем букву.
  */
 export function BrandLogo({
   url,
+  src,
   label,
   api,
   tint,
   size = 22
 }: {
   url?: string
+  src?: string
   label: string
   api: IpcApi
   tint?: string
   size?: number
 }): React.ReactElement {
-  const [src, setSrc] = useState<string | null>(() => (url ? cache.get(url) ?? null : null))
+  const [remoteSrc, setRemoteSrc] = useState<string | null>(() => (url ? cache.get(url) ?? null : null))
 
   useEffect(() => {
-    if (!url) return
+    if (!url || src) return
     const cached = cache.get(url)
     if (cached) {
-      setSrc(cached)
+      setRemoteSrc(cached)
       return
     }
     if (failed.has(url)) return
@@ -50,7 +53,7 @@ export function BrandLogo({
         if (!alive) return
         if (res.ok && res.dataUrl) {
           cache.set(url, res.dataUrl)
-          setSrc(res.dataUrl)
+          setRemoteSrc(res.dataUrl)
         } else {
           failed.add(url)
         }
@@ -61,7 +64,7 @@ export function BrandLogo({
     return () => {
       alive = false
     }
-  }, [url, api])
+  }, [url, src, api])
 
   const style: CSSProperties = {
     width: size,
@@ -73,8 +76,9 @@ export function BrandLogo({
     justifyContent: 'center'
   }
 
-  if (src) {
-    return <img src={tintSvg(src, tint)} alt="" style={{ ...style, objectFit: 'contain' }} />
+  const shownSrc = src ?? remoteSrc
+  if (shownSrc) {
+    return <img src={tintSvg(shownSrc, tint)} alt="" style={{ ...style, objectFit: 'contain' }} />
   }
   return (
     <span style={{ ...style, border: '1px solid var(--milutti-border, #e6e6e3)', fontSize: Math.round(size * 0.55), fontWeight: 700 }}>
