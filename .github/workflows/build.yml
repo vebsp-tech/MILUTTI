@@ -40,17 +40,6 @@ jobs:
               apps/desktop/release/*/MILUTTI-*-mac.zip
               apps/desktop/release/*/latest-mac.yml
             macArch: x64
-          - name: macOS Apple Silicon arm64
-            os: macos-latest
-            script: dist:mac:arm64
-            artifact: |
-              apps/desktop/release/*/MILUTTI-*-arm64.dmg
-              apps/desktop/release/*/MILUTTI-*-arm64-mac.zip
-            ciArtifact: |
-              apps/desktop/release/*/MILUTTI-*-arm64.dmg
-              apps/desktop/release/*/MILUTTI-*-arm64-mac.zip
-              apps/desktop/release/*/latest-mac.yml
-            macArch: arm64
           - name: Linux x64
             os: ubuntu-latest
             script: dist:linux
@@ -143,7 +132,7 @@ jobs:
           const fs = require('fs')
           const path = require('path')
           const version = JSON.parse(fs.readFileSync('apps/desktop/package.json', 'utf8')).version
-          const dirs = ['artifacts/macOS Intel x64', 'artifacts/macOS Apple Silicon arm64']
+          const dirs = ['artifacts/macOS Intel x64']
           const entries = dirs.map((dir) => {
             const found = fs.readdirSync(dir, { recursive: true }).find((f) => f.endsWith('latest-mac.yml'))
             if (!found) throw new Error('latest-mac.yml не найден в ' + dir)
