@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell, WebContentsView } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, WebContentsView } from 'electron'
 import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { basename, join } from 'path'
@@ -54,6 +54,7 @@ import {
 import { OpencodeEngine, parseModelRef } from '@milutti/engine'
 import { checkForUpdates, downloadUpdate, initUpdater, installUpdate } from './updater'
 import * as account from './account'
+import { startBrowserBridge, type BrowserBridgeControl } from './browserBridge'
 
 try {
   process.loadEnvFile(join(process.cwd(), '.env'))
@@ -779,6 +780,12 @@ let browserUrl = ''
 let browserTitle = 'Браузер'
 let browserLoading = false
 let browserRect: BrowserBounds = { x: 0, y: 0, width: 0, height: 0 }
+let browserBridge: BrowserBridgeControl | null = null
+const BROWSER_PARTITION = 'persist:milutti-browser'
+
+function browserDownloadsDir(): string {
+  return join(app.getPath('userData'), 'browser-reports')
+}
 
 function emitBrowserState(): void {
   if (!browserView) return
@@ -797,8 +804,10 @@ function emitBrowserState(): void {
 
 function ensureBrowserView(win: BrowserWindow): WebContentsView {
   if (browserView) return browserView
+  const browserSession = session.fromPartition(BROWSER_PARTITION)
   const view = new WebContentsView({
     webPreferences: {
+      session: browserSession,
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false
@@ -809,6 +818,14 @@ function ensureBrowserView(win: BrowserWindow): WebContentsView {
   view.setVisible(false)
 
   const wc = view.webContents
+  // Выгрузки из встроенного браузера складываем в отдельную папку, чтобы мост
+  // мог отдать отчёт агенту без ручного поиска файла в загрузках.
+  const downloads = browserDownloadsDir()
+  mkdir(downloads, { recursive: true }).catch(() => {})
+  browserSession.on('will-download', (_e, item) => {
+    const name = basename(item.getFilename() || 'report.txt')
+    item.setSavePath(join(downloads, name))
+  })
   wc.on('did-start-loading', () => {
     browserLoading = true
     emitBrowserState()
@@ -909,6 +926,20 @@ function createWindow(): void {
 app.whenReady().then(async () => {
   await migrateLegacyUserData()
   await ensureAccountServer()
+  try {
+    browserBridge = await startBrowserBridge({
+      userDataDir: app.getPath('userData'),
+      downloadsDir: browserDownloadsDir(),
+      getView: () => browserView,
+      showBrowser: () => {
+        const win = BrowserWindow.getAllWindows()[0]
+        if (win) ensureBrowserView(win)
+      }
+    })
+    if (browserBridge) console.log('[browser-bridge] listening on 127.0.0.1:' + browserBridge.port)
+  } catch (err) {
+    console.error('[browser-bridge] start failed:', err)
+  }
   buildMenu()
   initUpdater()
 
@@ -1865,6 +1896,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', async (e) => {
   isQuitting = true
+  browserBridge?.close()
   stopAccountServer()
   if (restartTimer) clearTimeout(restartTimer)
   if (engine.state() === 'running' || engine.state() === 'starting') {
