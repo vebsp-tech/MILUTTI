@@ -568,6 +568,7 @@ function summarizeError(err: unknown): string {
 }
 
 function asEngineMessage(raw: unknown): {
+  id?: string
   type?: string
   role?: string
   text?: string
@@ -578,6 +579,7 @@ function asEngineMessage(raw: unknown): {
   time?: { created?: number }
 } {
   const r = (raw ?? {}) as {
+    id?: string
     info?: unknown
     parts?: unknown
   }
@@ -587,6 +589,7 @@ function asEngineMessage(raw: unknown): {
       : (raw as Record<string, unknown>) ?? {}
   const parts = Array.isArray(r.parts) ? (r.parts as Array<{ type?: string; text?: string }>) : undefined
   return {
+    id: typeof r.id === 'string' ? r.id : typeof info.id === 'string' ? info.id : undefined,
     type: typeof info.type === 'string' ? info.type : undefined,
     role: typeof info.role === 'string' ? info.role : undefined,
     text: typeof info.text === 'string' ? info.text : undefined,
@@ -933,24 +936,82 @@ export class OpencodeEngine implements EngineLike {
 
   async fetchMessages(sessionId: string, directory?: string): Promise<SessionMessage[]> {
     if (!this.password || !this.server) throw new Error('engine not running')
-    const url = `${this.server?.url ?? ''}/api/session/${encodeURIComponent(sessionId)}/message?limit=200`
-    const res = await fetch(url, {
-      headers: { Authorization: basicAuthHeader(this.password) }
-    })
-    if (!res.ok) {
-      let detail = ''
-      try {
-        detail = await res.text()
-      } catch {
-        /* игнорируем */
+
+    // История может быть длиннее одной страницы. Актуальный API движка
+    // отдаёт сообщения постранично через непрозрачный `cursor.next`: он
+    // указывает на записи старше самой старой записи страницы. Обходим страницы,
+    // пока не дойдём до начала переписки. Для старых сборок, где курсора нет,
+    // оставлен запасной вариант `before` с ID самой старой записи.
+    const PAGE_SIZE = 200
+    const MAX_PAGES = 100
+    const parsed: ReturnType<typeof asEngineMessage>[] = []
+    const seenIds = new Set<string>()
+    const usedCursors = new Set<string>()
+    let cursor: string | undefined
+    let before: string | undefined
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const query = [`limit=${PAGE_SIZE}`]
+      // `order` можно передавать только на первой странице: при курсоре API
+      // отвергает их сочетание ошибкой "Cursor cannot be combined with order".
+      if (!cursor && !before) query.push('order=desc')
+      if (cursor) query.push(`cursor=${encodeURIComponent(cursor)}`)
+      if (before) query.push(`before=${encodeURIComponent(before)}`)
+      const url = `${this.server.url}/api/session/${encodeURIComponent(sessionId)}/message?${query.join('&')}`
+      const res = await fetch(url, {
+        headers: { Authorization: basicAuthHeader(this.password) }
+      })
+      if (!res.ok) {
+        let detail = ''
+        try {
+          detail = await res.text()
+        } catch {
+          /* игнорируем */
+        }
+        throw new Error(`session messages failed [${res.status}]: ${detail}`)
       }
-      throw new Error(`session messages failed [${res.status}]: ${detail}`)
+      const json = (await res.json()) as {
+        data?: unknown
+        cursor?: { next?: string; previous?: string }
+      }
+      const list = Array.isArray(json.data) ? json.data : Array.isArray(json) ? json : []
+      if (list.length === 0) break
+
+      for (const raw of list) {
+        const m = asEngineMessage(raw)
+        if (m.id && seenIds.has(m.id)) continue
+        if (m.id) seenIds.add(m.id)
+        parsed.push(m)
+      }
+      if (list.length < PAGE_SIZE) break
+
+      const nextCursor = json.cursor?.next
+      if (nextCursor) {
+        if (usedCursors.has(nextCursor)) break
+        usedCursors.add(nextCursor)
+        cursor = nextCursor
+        before = undefined
+        continue
+      }
+
+      // Старые сборки движка понимают только `before`.
+      let oldestId: string | undefined
+      let oldestTs = Number.POSITIVE_INFINITY
+      for (const m of parsed) {
+        const ts = m.time?.created ?? Number.POSITIVE_INFINITY
+        if (m.id && ts <= oldestTs) {
+          oldestTs = ts
+          oldestId = m.id
+        }
+      }
+      if (!oldestId || usedCursors.has(oldestId)) break
+      usedCursors.add(oldestId)
+      before = oldestId
+      cursor = undefined
     }
-    const json = (await res.json()) as { data?: unknown }
-    const list = Array.isArray(json.data) ? json.data : Array.isArray(json) ? json : []
+
     const out: SessionMessage[] = []
-    for (const raw of list) {
-      const m = asEngineMessage(raw)
+    for (const m of parsed) {
       const kind = m.type ?? m.role
       let role: 'user' | 'assistant'
       let text: string

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react'
 import {
   IPC_API_KEY,
   DEFAULT_SETTINGS,
@@ -86,6 +86,15 @@ import {
   type ThemeMode
 } from './lib/theme'
 import { appendSystemNotice, type ChatEntry, type PendingItem } from './lib/chat'
+import {
+  appendItem,
+  applySavedOrder,
+  chatOrderKey,
+  moveItem,
+  PROJECT_ORDER_KEY,
+  recallOrder,
+  rememberOrder
+} from './lib/listOrder'
 import {
   attachmentMime,
   formatMessageTime,
@@ -191,6 +200,12 @@ function App(): React.ReactElement {
   const [activeProject, setActiveProject] = useState<ProjectInfo | null>(null)
   const [renaming, setRenaming] = useState<
     { kind: 'chat' | 'project'; id: string; value: string } | null
+  >(null)
+  const [dragItem, setDragItem] = useState<
+    { kind: 'project' | 'chat'; id: string } | null
+  >(null)
+  const [dropHint, setDropHint] = useState<
+    { kind: 'project' | 'chat'; id: string; after: boolean } | null
   >(null)
   const [view, setView] = useState<'chat' | 'settings' | 'media' | 'browser'>('chat')
   const [browserUrl, setBrowserUrl] = useState('')
@@ -2202,9 +2217,105 @@ function App(): React.ReactElement {
   const activeBusy = activeId ? sessionBusy[activeId] === true : false
 
   const chatSearchNorm = chatSearch.trim().toLowerCase()
+  // Порядок из localStorage накладывается на список от движка: новые чаты,
+  // которых ещё нет в сохранённом порядке, поднимаются наверх.
+  const orderedProjects = applySavedOrder(projects, recallOrder(PROJECT_ORDER_KEY))
+  const orderedSessions = applySavedOrder(
+    sessions,
+    recallOrder(chatOrderKey(activeProject?.id ?? null))
+  )
   const filteredSessions = chatSearchNorm
-    ? sessions.filter((s) => String(s.title ?? '').toLowerCase().includes(chatSearchNorm))
-    : sessions
+    ? orderedSessions.filter((s) => String(s.title ?? '').toLowerCase().includes(chatSearchNorm))
+    : orderedSessions
+
+  const finishDrag = (): void => {
+    setDragItem(null)
+    setDropHint(null)
+  }
+
+  const startDrag = (
+    e: DragEvent<HTMLDivElement>,
+    kind: 'project' | 'chat',
+    id: string
+  ): void => {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', `${kind}:${id}`)
+    setDragItem({ kind, id })
+  }
+
+  const dragOverRow = (
+    e: DragEvent<HTMLDivElement>,
+    kind: 'project' | 'chat',
+    id: string
+  ): void => {
+    if (!dragItem || dragItem.kind !== kind || dragItem.id === id) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = 'move'
+    const rect = e.currentTarget.getBoundingClientRect()
+    const after = e.clientY > rect.top + rect.height / 2
+    if (dropHint?.kind === kind && dropHint.id === id && dropHint.after === after) return
+    setDropHint({ kind, id, after })
+  }
+
+  const dragOverList = (e: DragEvent<HTMLDivElement>, kind: 'project' | 'chat'): void => {
+    if (!dragItem || dragItem.kind !== kind) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+    if (dropHint) setDropHint(null)
+  }
+
+  const saveOrder = (kind: 'project' | 'chat', ids: string[]): void => {
+    rememberOrder(
+      kind === 'project' ? PROJECT_ORDER_KEY : chatOrderKey(activeProject?.id ?? null),
+      ids
+    )
+  }
+
+  const dropOnRow = (
+    e: DragEvent<HTMLDivElement>,
+    kind: 'project' | 'chat',
+    targetId: string
+  ): void => {
+    e.preventDefault()
+    e.stopPropagation()
+    const source = dragItem
+    finishDrag()
+    if (!source || source.kind !== kind || source.id === targetId) return
+    if (kind === 'chat' && chatSearchNorm) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const after = e.clientY > rect.top + rect.height / 2
+    if (kind === 'project') {
+      const next = moveItem(orderedProjects, source.id, targetId, after)
+      if (next === orderedProjects) return
+      setProjects(next)
+      saveOrder('project', next.map((item) => item.id))
+    } else {
+      const next = moveItem(orderedSessions, source.id, targetId, after)
+      if (next === orderedSessions) return
+      setSessions(next)
+      saveOrder('chat', next.map((item) => item.id))
+    }
+  }
+
+  const dropOnList = (e: DragEvent<HTMLDivElement>, kind: 'project' | 'chat'): void => {
+    if (!dragItem || dragItem.kind !== kind) return
+    e.preventDefault()
+    const source = dragItem
+    finishDrag()
+    if (kind === 'chat' && chatSearchNorm) return
+    if (kind === 'project') {
+      const next = appendItem(orderedProjects, source.id)
+      if (next === orderedProjects) return
+      setProjects(next)
+      saveOrder('project', next.map((item) => item.id))
+    } else {
+      const next = appendItem(orderedSessions, source.id)
+      if (next === orderedSessions) return
+      setSessions(next)
+      saveOrder('chat', next.map((item) => item.id))
+    }
+  }
 
   /** Выгружает текущую переписку в файл Markdown. */
   const exportChat = (): void => {
@@ -2295,12 +2406,13 @@ function App(): React.ReactElement {
           Новый чат
         </button>
 
+        <div style={{ flex: '1 1 50%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '16px 16px 6px',
+            padding: '12px 16px 6px',
             fontSize: 11,
             fontWeight: 600,
             letterSpacing: '0.08em',
@@ -2330,7 +2442,11 @@ function App(): React.ReactElement {
           </button>
         </div>
 
-        <div>
+        <div
+          style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: 6 }}
+          onDragOver={(e) => dragOverList(e, 'project')}
+          onDrop={(e) => dropOnList(e, 'project')}
+        >
           {projects.length === 0 && (
             <div style={{ padding: '2px 16px 6px', fontSize: 12.5, color: c.textSecondary }}>
               Папок ещё нет — добавьте через «+»
@@ -2349,13 +2465,24 @@ function App(): React.ReactElement {
             return (
               <div
                 key={p.id}
+                draggable
+                title="Перетащите, чтобы изменить порядок"
+                onDragStart={(e) => startDrag(e, 'project', p.id)}
+                onDragOver={(e) => dragOverRow(e, 'project', p.id)}
+                onDrop={(e) => dropOnRow(e, 'project', p.id)}
+                onDragEnd={finishDrag}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   width: 'calc(100% - 16px)',
                   margin: '0 8px',
                   borderRadius: 8,
-                  background: selected ? c.selected : 'transparent'
+                  background: selected ? c.selected : 'transparent',
+                  opacity: dragItem?.kind === 'project' && dragItem.id === p.id ? 0.45 : 1,
+                  boxShadow: dropHint?.kind === 'project' && dropHint.id === p.id
+                    ? `inset 0 ${dropHint.after ? '-2px' : '2px'} 0 ${c.accent}`
+                    : undefined,
+                  cursor: 'grab'
                 }}
                 onMouseEnter={(e) => {
                   if (!selected) e.currentTarget.style.background = c.hover
@@ -2422,13 +2549,15 @@ function App(): React.ReactElement {
             )
           })}
         </div>
+        </div>
 
+        <div style={{ flex: '1 1 50%', minHeight: 0, display: 'flex', flexDirection: 'column', borderTop: `1px solid ${c.border}` }}>
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '16px 16px 6px',
+            padding: '12px 16px 6px',
             fontSize: 11,
             fontWeight: 600,
             letterSpacing: '0.08em',
@@ -2481,7 +2610,11 @@ function App(): React.ReactElement {
           />
         </div>
 
-        <div style={{ flex: 1, overflowY: 'auto' }}>
+        <div
+          style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}
+          onDragOver={(e) => dragOverList(e, 'chat')}
+          onDrop={(e) => dropOnList(e, 'chat')}
+        >
           {filteredSessions.length === 0 && (
             <div style={{ padding: '6px 16px', fontSize: 12.5, color: c.textSecondary }}>
               {chatSearchNorm ? 'Ничего не найдено' : running ? 'Чатов пока нет' : 'Движок запускается…'}
@@ -2494,13 +2627,24 @@ function App(): React.ReactElement {
             return (
               <div
                 key={s.id}
+                draggable={!chatSearchNorm}
+                title={chatSearchNorm ? undefined : 'Перетащите, чтобы изменить порядок'}
+                onDragStart={(e) => startDrag(e, 'chat', s.id)}
+                onDragOver={(e) => dragOverRow(e, 'chat', s.id)}
+                onDrop={(e) => dropOnRow(e, 'chat', s.id)}
+                onDragEnd={finishDrag}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   width: 'calc(100% - 16px)',
                   margin: '0 8px',
                   borderRadius: 8,
-                  background: selected ? c.selected : 'transparent'
+                  background: selected ? c.selected : 'transparent',
+                  opacity: dragItem?.kind === 'chat' && dragItem.id === s.id ? 0.45 : 1,
+                  boxShadow: dropHint?.kind === 'chat' && dropHint.id === s.id
+                    ? `inset 0 ${dropHint.after ? '-2px' : '2px'} 0 ${c.accent}`
+                    : undefined,
+                  cursor: 'grab'
                 }}
                 onMouseEnter={(e) => {
                   if (!selected) e.currentTarget.style.background = c.hover
@@ -2580,6 +2724,7 @@ function App(): React.ReactElement {
               </div>
             )
           })}
+        </div>
         </div>
 
         <div style={{ borderTop: `1px solid ${c.border}`, padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
